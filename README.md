@@ -28,7 +28,7 @@ Optional settings follow the destination:
 
 The timer runs daily with `Persistent=true` and a randomized delay of up to 30 minutes. The instance templates use `/opt/osrs-wiki-music-scraper` as the project directory and accept the audio destination as the instance argument. They source the project's `proxy.sh`, allow long downloads with `TimeoutStartSec=0`, and use the default cache for the account running the service.
 
-The service passes `%I`, the unescaped instance argument, to `run.sh`. The timer uses `%i` to start the service instance with the same escaped argument. The examples below use `$HOME/music` as the storage path; replace it inline as needed and create the directory:
+The service passes `%f`, which reconstructs the absolute storage path from the instance argument, to `run.sh`. The timer uses `%i` to start the service instance with the same escaped argument. The examples below use `$HOME/music` as the storage path; replace it inline as needed and create the directory:
 
 ```sh
 mkdir -p "$HOME/music"

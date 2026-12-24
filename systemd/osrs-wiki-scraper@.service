@@ -6,5 +6,5 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/osrs-wiki-music-scraper
-ExecStart=/opt/osrs-wiki-music-scraper/run.sh "%I"
+ExecStart=/opt/osrs-wiki-music-scraper/run.sh "%f"
 TimeoutStartSec=0
