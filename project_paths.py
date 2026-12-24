@@ -1,0 +1,23 @@
+"""Filesystem locations used by the scraper and downloader."""
+
+import os
+from pathlib import Path
+
+CACHE_APPLICATION_DIR = "osrs-wiki-scraper"
+OGG_URLS_FILENAME = "ogg_urls.txt"
+
+
+def get_cache_dir():
+    """Return the application directory under the XDG cache home."""
+    configured_cache_home = os.environ.get("XDG_CACHE_HOME")
+    cache_home = (
+        Path(configured_cache_home).expanduser()
+        if configured_cache_home
+        else Path.home() / ".cache"
+    )
+    return cache_home / CACHE_APPLICATION_DIR
+
+
+def get_ogg_urls_path():
+    """Return the shared scrape-output path."""
+    return get_cache_dir() / OGG_URLS_FILENAME

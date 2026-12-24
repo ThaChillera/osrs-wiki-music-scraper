@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +57,20 @@ class ScrapeTests(unittest.TestCase):
                 "/w/File:A.ogg\n/w/File:B.ogg\n",
             )
             self.assertEqual(list(Path(directory).glob("*.tmp")), [])
+
+    def test_default_output_uses_xdg_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+                scrape.save_urls_to_file(["/w/File:Alpha.ogg"])
+
+                path = (
+                    Path(directory)
+                    / "osrs-wiki-scraper"
+                    / "ogg_urls.txt"
+                )
+                self.assertEqual(
+                    path.read_text(encoding="utf-8"), "/w/File:Alpha.ogg\n"
+                )
 
 
 if __name__ == "__main__":

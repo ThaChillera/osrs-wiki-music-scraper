@@ -1,5 +1,6 @@
 """Resolve OGG File pages through the MediaWiki API and download the audio."""
 
+import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,10 +8,9 @@ from urllib.parse import unquote, urlsplit
 
 import requests
 
+from project_paths import get_ogg_urls_path
 from wiki_client import WikiClientError, create_session, get_json
 
-INPUT_PATH = Path("ogg_urls.txt")
-OUTPUT_DIR = Path("output")
 BATCH_SIZE = 50
 MAX_REDIRECT_HOPS = 5
 DOWNLOAD_TIMEOUT = (10, 120)
@@ -47,9 +47,9 @@ def file_title_from_url(value):
     return title
 
 
-def read_file_titles(filename=INPUT_PATH):
+def read_file_titles(filename=None):
     """Read and deduplicate File titles while preserving their input order."""
-    path = Path(filename)
+    path = get_ogg_urls_path() if filename is None else Path(filename)
     titles = []
     seen = set()
 
@@ -280,7 +280,7 @@ def _remove_temporary_file(path):
         pass
 
 
-def download_file(session, audio, output_dir=OUTPUT_DIR):
+def download_file(session, audio, output_dir):
     """Download one file atomically, returning 'downloaded' or 'skipped'."""
     output_dir = Path(output_dir)
     destination = output_dir / audio.filename
@@ -332,10 +332,12 @@ def download_file(session, audio, output_dir=OUTPUT_DIR):
     return "downloaded"
 
 
-def download_all(session, input_path=INPUT_PATH, output_dir=OUTPUT_DIR):
+def download_all(session, output_dir, input_path=None):
     """Resolve all metadata, then download every missing audio file."""
     titles = read_file_titles(input_path)
     audio_files = resolve_audio_files(session, titles)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
     print(f"Resolved {len(audio_files)} OGG audio files through the wiki API.")
 
     downloaded = 0
@@ -363,15 +365,27 @@ def download_all(session, input_path=INPUT_PATH, output_dir=OUTPUT_DIR):
     )
     if failures:
         raise DownloadError(
-            f"{len(failures)} download(s) failed; rerun download.py to retry."
+            f"{len(failures)} download(s) failed; rerun download.py with "
+            "the same output directory to retry."
         )
 
     return downloaded, skipped
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Download OGG files from the scraped OSRS wiki links."
+    )
+    parser.add_argument(
+        "output_dir",
+        metavar="OUTPUT_DIR",
+        type=Path,
+        help="directory in which downloaded OGG files are stored",
+    )
+    args = parser.parse_args(argv)
+
     with create_session() as session:
-        download_all(session)
+        download_all(session, args.output_dir)
 
 
 if __name__ == "__main__":

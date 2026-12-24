@@ -7,6 +7,12 @@ set -euo pipefail
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
+if [[ $# -ne 1 || -z "${1:-}" ]]; then
+    echo "Usage: $0 OUTPUT_DIR" >&2
+    exit 2
+fi
+OUTPUT_DIR=$1
+
 if ! command -v python >/dev/null 2>&1; then
     echo "Python 3.10 or newer is required." >&2
     exit 1
@@ -62,4 +68,4 @@ echo "Installing the pinned project dependencies..."
 
 echo "Running the scraper and downloader..."
 export PYTHONUNBUFFERED=1
-.venv/bin/python main.py
+.venv/bin/python main.py "$OUTPUT_DIR"

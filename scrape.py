@@ -5,9 +5,9 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+from project_paths import get_ogg_urls_path
 from wiki_client import WikiClientError, create_session, get_json
 
-OUTPUT_PATH = Path("ogg_urls.txt")
 FILE_NAMESPACE = 6
 
 
@@ -57,9 +57,9 @@ def get_ogg_urls(session, page="Music"):
     return urls
 
 
-def save_urls_to_file(urls, filename=OUTPUT_PATH):
+def save_urls_to_file(urls, filename=None):
     """Atomically replace the URL list after a successful scrape."""
-    path = Path(filename)
+    path = get_ogg_urls_path() if filename is None else Path(filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
 
@@ -90,8 +90,9 @@ def main():
             "No OGG File links were found; refusing to replace ogg_urls.txt."
         )
 
-    save_urls_to_file(urls)
-    print(f"Saved {len(urls)} OGG File links to {OUTPUT_PATH}.")
+    output_path = get_ogg_urls_path()
+    save_urls_to_file(urls, output_path)
+    print(f"Saved {len(urls)} OGG File links to {output_path}.")
 
 
 if __name__ == "__main__":
