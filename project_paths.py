@@ -5,6 +5,7 @@ from pathlib import Path
 
 CACHE_APPLICATION_DIR = "osrs-wiki-scraper"
 OGG_URLS_FILENAME = "ogg_urls.txt"
+METADATA_FILENAME = "metadata.json"
 
 
 def get_cache_dir():
@@ -21,3 +22,8 @@ def get_cache_dir():
 def get_ogg_urls_path():
     """Return the shared scrape-output path."""
     return get_cache_dir() / OGG_URLS_FILENAME
+
+
+def get_metadata_cache_path():
+    """Return the resolved imageinfo cache path."""
+    return get_cache_dir() / METADATA_FILENAME

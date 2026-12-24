@@ -1,14 +1,17 @@
-"""Retrieve OGG File-page links from the OSRS wiki Music page via its API."""
+"""Retrieve and cache OGG File-page links from the OSRS wiki Music page."""
 
+import argparse
 import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+from audio_metadata import file_title_from_url
+from cache import CACHE_TTL_SECONDS, atomic_write_text, read_text_if_fresh
 from project_paths import get_ogg_urls_path
 from wiki_client import WikiClientError, create_session, get_json
 
 FILE_NAMESPACE = 6
+CACHE_HEADER_PREFIX = "# osrs-wiki-scraper_v1 count="
 
 
 def get_ogg_urls(session, page="Music"):
@@ -57,31 +60,61 @@ def get_ogg_urls(session, page="Music"):
     return urls
 
 
+def load_cached_urls(filename=None, now=None):
+    """Load a fresh URL list only when its count and contents validate."""
+    path = get_ogg_urls_path() if filename is None else Path(filename)
+    text = read_text_if_fresh(path, now)
+    if text is None:
+        return None
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or not lines[0].startswith(CACHE_HEADER_PREFIX):
+        return None
+    try:
+        expected_count = int(lines[0][len(CACHE_HEADER_PREFIX) :])
+    except ValueError:
+        return None
+
+    urls = lines[1:]
+    if not urls or len(urls) != expected_count:
+        return None
+    try:
+        for url in urls:
+            file_title_from_url(url)
+    except ValueError:
+        return None
+    return urls
+
+
 def save_urls_to_file(urls, filename=None):
     """Atomically replace the URL list after a successful scrape."""
     path = get_ogg_urls_path() if filename is None else Path(filename)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary_file:
-            temporary_path = Path(temporary_file.name)
-            for url in urls:
-                temporary_file.write(url + "\n")
-        temporary_path.replace(path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    header = f"{CACHE_HEADER_PREFIX}{len(urls)}\n"
+    text = header + "".join(url + "\n" for url in urls)
+    atomic_write_text(path, text)
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Scrape and cache OGG File links from the OSRS wiki Music page."
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="bypass and replace the cached scrape list",
+    )
+    args = parser.parse_args(argv)
+    output_path = get_ogg_urls_path()
+
+    if not args.refresh:
+        urls = load_cached_urls(output_path)
+        if urls is not None:
+            print(
+                f"Using {len(urls)} cached OGG File links from {output_path} "
+                f"({CACHE_TTL_SECONDS // 3600}-hour TTL)."
+            )
+            return
+
     with create_session() as session:
         urls = get_ogg_urls(session)
 
@@ -90,7 +123,6 @@ def main():
             "No OGG File links were found; refusing to replace ogg_urls.txt."
         )
 
-    output_path = get_ogg_urls_path()
     save_urls_to_file(urls, output_path)
     print(f"Saved {len(urls)} OGG File links to {output_path}.")
 

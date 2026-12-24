@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import download
+from audio_downloader import DEFAULT_DOWNLOAD_DELAY
 
 
 class DownloadCliTests(unittest.TestCase):
@@ -26,7 +27,31 @@ class DownloadCliTests(unittest.TestCase):
             with patch("download.download_all") as mock_download_all:
                 download.main(["output"])
 
-        mock_download_all.assert_called_once_with(session, Path("output"))
+        mock_download_all.assert_called_once_with(
+            session,
+            Path("output"),
+            refresh=False,
+            download_delay=DEFAULT_DOWNLOAD_DELAY,
+            audio_session=session,
+        )
+
+    def test_refresh_and_delay_options_are_forwarded(self):
+        session = MagicMock()
+        session.__enter__.return_value = session
+
+        with patch("download.create_session", return_value=session):
+            with patch("download.download_all") as mock_download_all:
+                download.main(
+                    ["output", "--refresh", "--download-delay", "1.5"]
+                )
+
+        mock_download_all.assert_called_once_with(
+            session,
+            Path("output"),
+            refresh=True,
+            download_delay=1.5,
+            audio_session=session,
+        )
 
     def test_reads_scrape_output_from_xdg_cache(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -38,6 +63,7 @@ class DownloadCliTests(unittest.TestCase):
                 )
                 path.parent.mkdir(parents=True)
                 path.write_text(
+                    "# osrs-wiki-scraper_v1 count=2\n"
                     "/w/File:Alpha.ogg\n/w/File:Beta_Gamma.ogg\n",
                     encoding="utf-8",
                 )

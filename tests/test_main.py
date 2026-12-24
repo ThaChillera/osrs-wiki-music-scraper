@@ -16,11 +16,36 @@ class MainTests(unittest.TestCase):
             [call.args[0] for call in mock_run.call_args_list],
             [
                 [sys.executable, "scrape.py"],
-                [sys.executable, "download.py", "output"],
+                [
+                    sys.executable,
+                    "download.py",
+                    "output",
+                    "--download-delay",
+                    "0.25",
+                ],
             ],
         )
         for call in mock_run.call_args_list:
             self.assertTrue(call.kwargs["check"])
+
+    @patch("main.subprocess.run")
+    def test_forwards_refresh_and_download_delay(self, mock_run):
+        main.main(["output", "--refresh", "--download-delay", "1.5"])
+
+        self.assertEqual(
+            [call.args[0] for call in mock_run.call_args_list],
+            [
+                [sys.executable, "scrape.py", "--refresh"],
+                [
+                    sys.executable,
+                    "download.py",
+                    "output",
+                    "--download-delay",
+                    "1.5",
+                    "--refresh",
+                ],
+            ],
+        )
 
     @patch("main.subprocess.run")
     def test_output_argument_is_required(self, mock_run):

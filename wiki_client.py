@@ -16,8 +16,15 @@ class WikiClientError(RuntimeError):
     """Raised when the wiki cannot be queried successfully."""
 
 
-def create_session():
-    """Create a session that explicitly routes every request through the proxy."""
+def create_session(retry_total=4):
+    """Create a proxied session with a configurable transport retry limit."""
+    if (
+        not isinstance(retry_total, int)
+        or isinstance(retry_total, bool)
+        or retry_total < 0
+    ):
+        raise ValueError("retry_total must be a non-negative integer")
+
     proxy_url = os.environ.get("MY_SOCKS_PROXY_URL")
     if not proxy_url:
         raise WikiClientError(
@@ -42,15 +49,19 @@ def create_session():
     session.proxies.update({"http": proxy_url, "https": proxy_url})
     session.headers.update({"User-Agent": USER_AGENT})
 
+    transport_retries_enabled = retry_total > 0
     retry = Retry(
-        total=4,
-        connect=4,
-        read=4,
-        status=4,
+        total=retry_total,
+        connect=retry_total,
+        read=retry_total,
+        status=retry_total,
         backoff_factor=0.5,
-        status_forcelist=(429, 500, 502, 503, 504),
+        status_forcelist=(
+            (429, 500, 502, 503, 504) if transport_retries_enabled else ()
+        ),
         allowed_methods=frozenset({"GET"}),
-        respect_retry_after_header=True,
+        respect_retry_after_header=transport_retries_enabled,
+        raise_on_status=transport_retries_enabled,
     )
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)

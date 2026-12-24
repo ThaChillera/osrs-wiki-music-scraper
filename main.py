@@ -4,6 +4,8 @@ import argparse
 import subprocess
 import sys
 
+from audio_downloader import DEFAULT_DOWNLOAD_DELAY, non_negative_float
+
 
 def run_stage(script, *args):
     print(f"Running {script}...", flush=True)
@@ -19,10 +21,34 @@ def main(argv=None):
         metavar="OUTPUT_DIR",
         help="directory in which downloaded OGG files are stored",
     )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="refresh the one-day scrape and metadata caches",
+    )
+    parser.add_argument(
+        "--download-delay",
+        type=non_negative_float,
+        default=DEFAULT_DOWNLOAD_DELAY,
+        metavar="SECONDS",
+        help=(
+            "minimum delay between audio request starts "
+            f"(default: {DEFAULT_DOWNLOAD_DELAY})"
+        ),
+    )
     args = parser.parse_args(argv)
 
-    run_stage("scrape.py")
-    run_stage("download.py", args.output_dir)
+    scrape_args = ["--refresh"] if args.refresh else []
+    run_stage("scrape.py", *scrape_args)
+
+    download_args = [
+        args.output_dir,
+        "--download-delay",
+        str(args.download_delay),
+    ]
+    if args.refresh:
+        download_args.append("--refresh")
+    run_stage("download.py", *download_args)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,21 @@ class WikiClientTests(unittest.TestCase):
         finally:
             session.close()
 
+    def test_transport_retries_can_be_disabled_for_audio(self):
+        proxy = "socks5h://user:password@proxy.invalid:1080"
+        with patch.dict(os.environ, {"MY_SOCKS_PROXY_URL": proxy}):
+            session = create_session(retry_total=0)
+        try:
+            adapter = session.get_adapter("https://oldschool.runescape.wiki")
+            retry = adapter.max_retries
+            self.assertEqual(retry.total, 0)
+            self.assertFalse(retry.raise_on_status)
+            self.assertFalse(retry.respect_retry_after_header)
+            self.assertFalse(retry.status_forcelist)
+            self.assertFalse(retry.is_retry("GET", 503, has_retry_after=True))
+        finally:
+            session.close()
+
     def test_get_json_returns_payload(self):
         response = MagicMock()
         response.__enter__.return_value = response
