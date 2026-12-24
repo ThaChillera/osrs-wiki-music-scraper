@@ -14,20 +14,44 @@ fi
 OUTPUT_DIR=$1
 shift
 
-if ! command -v python >/dev/null 2>&1; then
-    echo "Python 3.10 or newer is required." >&2
-    exit 1
-fi
-if ! python -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
-    echo "Python 3.10 or newer is required." >&2
-    exit 1
-fi
 if ! command -v curl >/dev/null 2>&1; then
     echo "curl is required for proxy verification." >&2
     exit 1
 fi
 if [[ ! -f proxy.sh ]]; then
     echo "proxy.sh is missing from the project directory." >&2
+    exit 1
+fi
+
+VENV_PYTHON=.venv/bin/python
+venv_ready() {
+    [[ -x "$VENV_PYTHON" ]] && "$VENV_PYTHON" -c \
+        'import sys, pip; sys.exit(sys.version_info < (3, 10))' \
+        >/dev/null 2>&1
+}
+
+if ! venv_ready; then
+    SYSTEM_PYTHON=
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1 && \
+            "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+            >/dev/null 2>&1; then
+            SYSTEM_PYTHON=$(command -v "$candidate")
+            break
+        fi
+    done
+    if [[ -z "$SYSTEM_PYTHON" ]]; then
+        echo "Python 3.10 or newer with pip is required." >&2
+        echo "Checked .venv/bin/python, python3, and python on PATH." >&2
+        echo "Create .venv with a suitable Python and rerun." >&2
+        exit 1
+    fi
+    echo "Creating the project virtualenv..."
+    "$SYSTEM_PYTHON" -m venv --clear .venv
+fi
+
+if ! venv_ready; then
+    echo "The project virtualenv does not provide Python 3.10 or newer with pip." >&2
     exit 1
 fi
 
@@ -59,14 +83,9 @@ if [[ -z "$direct_ip" || -z "$proxied_ip" || "$direct_ip" == "$proxied_ip" ]]; t
 fi
 echo "Proxy verification passed."
 
-if [[ ! -x .venv/bin/python ]] || ! .venv/bin/python -c 'import pip' >/dev/null 2>&1; then
-    echo "Creating the project virtualenv..."
-    python -m venv --clear .venv
-fi
-
 echo "Installing the pinned project dependencies..."
-.venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+"$VENV_PYTHON" -m pip install --disable-pip-version-check -r requirements.txt
 
 echo "Running the scraper and downloader..."
 export PYTHONUNBUFFERED=1
-.venv/bin/python main.py "$OUTPUT_DIR" "$@"
+"$VENV_PYTHON" main.py "$OUTPUT_DIR" "$@"

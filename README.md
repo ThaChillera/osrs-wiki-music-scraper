@@ -22,7 +22,7 @@ Optional settings follow the destination:
 - `--download-delay SECONDS` sets the minimum interval between audio request starts, including retries and redirects. The default is **0.25 seconds**; downloads remain sequential. Set it to `0` for no added delay.
 - `--refresh` bypasses and replaces both caches before downloading.
 
-`run.sh` sources `proxy.sh`, verifies the proxy with direct and proxied public-IP checks, prepares `.venv`, installs `requirements.txt`, and runs `main.py`. It uses `.venv/bin/python` directly, so virtualenv activation is unnecessary. Python 3.10 or newer and `curl` are required. Omitting `OUTPUT_DIR` produces a usage error before proxy or network steps.
+`run.sh` sources `proxy.sh`, verifies the proxy with direct and proxied public-IP checks, prepares `.venv`, installs `requirements.txt`, and runs `main.py`. It uses an existing valid `.venv/bin/python` first, so virtualenv activation and a system Python on `PATH` are unnecessary. Only virtualenv creation searches for `python3` or `python`. Python 3.10 or newer and `curl` are required. Omitting `OUTPUT_DIR` produces a usage error before proxy or network steps.
 
 ## Daily systemd timer
 
@@ -82,6 +82,16 @@ sudo journalctl -u "$(systemd-escape --path --template=osrs-wiki-scraper@.servic
 ```
 
 Stop the active timer with `systemctl --user disable --now "$(systemd-escape --path --template=osrs-wiki-scraper@.timer "$HOME/music")"` or `sudo systemctl disable --now "$(systemd-escape --path --template=osrs-wiki-scraper@.timer "$HOME/music")"`. Rerun the appropriate `daemon-reload` command after editing a unit file.
+
+### Python preflight failures
+
+`run.sh` uses an existing valid `.venv/bin/python` before searching `PATH`. If the service reports that Python 3.10 or newer is required, run the script once as the service account to create or repair the virtualenv, then restart the service instance:
+
+```sh
+/opt/osrs-wiki-music-scraper/run.sh /opt/osrs-wiki-music-scraper/output
+```
+
+Only virtualenv creation depends on finding `python3` or `python` on the service's `PATH`.
 
 ## Cache TTL and locations
 
