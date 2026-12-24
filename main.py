@@ -1,13 +1,26 @@
+"""Run the API scraper and downloader as separate pipeline stages."""
+
 import subprocess
+import sys
+
+
+def run_stage(script):
+    print(f"Running {script}...", flush=True)
+    subprocess.run([sys.executable, script], check=True)
+
 
 def main():
-    # Call the scrape.py script
-    print("Running scrape.py...")
-    subprocess.run(["python", "scrape.py"])
+    run_stage("scrape.py")
+    run_stage("download.py")
 
-    # Call the download.py script
-    print("Running download.py...")
-    subprocess.run(["python", "download.py"])
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        print(
+            f"Pipeline stage failed with exit status {exc.returncode}; "
+            "subsequent stages were not run.",
+            file=sys.stderr,
+        )
+        sys.exit(exc.returncode or 1)

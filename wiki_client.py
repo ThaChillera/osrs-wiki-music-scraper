@@ -1,0 +1,90 @@
+"""Shared, proxy-enforcing HTTP client for the OSRS wiki."""
+
+import os
+from urllib.parse import urlsplit
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+API_URL = "https://oldschool.runescape.wiki/api.php"
+USER_AGENT = "osrs-wiki-music-scraper/2.0 (MediaWiki API client)"
+DEFAULT_TIMEOUT = (10, 60)
+
+
+class WikiClientError(RuntimeError):
+    """Raised when the wiki cannot be queried successfully."""
+
+
+def create_session():
+    """Create a session that explicitly routes every request through the proxy."""
+    proxy_url = os.environ.get("MY_SOCKS_PROXY_URL")
+    if not proxy_url:
+        raise WikiClientError(
+            "MY_SOCKS_PROXY_URL is not set. Run 'source proxy.sh' from the "
+            "repository root before running the scraper or downloader."
+        )
+
+    try:
+        parsed_proxy = urlsplit(proxy_url)
+        # Accessing port validates it without including the URL in errors.
+        parsed_proxy.port
+    except ValueError as exc:
+        raise WikiClientError("MY_SOCKS_PROXY_URL is not a valid proxy URL.") from exc
+
+    if parsed_proxy.scheme.lower() not in {"socks5", "socks5h"} or not parsed_proxy.hostname:
+        raise WikiClientError(
+            "MY_SOCKS_PROXY_URL must use socks5:// or socks5h:// and include a host."
+        )
+
+    session = requests.Session()
+    session.trust_env = False
+    session.proxies.update({"http": proxy_url, "https": proxy_url})
+    session.headers.update({"User-Agent": USER_AGENT})
+
+    retry = Retry(
+        total=4,
+        connect=4,
+        read=4,
+        status=4,
+        backoff_factor=0.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def get_json(session, params):
+    """Call the MediaWiki API and return a validated JSON object."""
+    try:
+        with session.get(
+            API_URL, params=params, timeout=DEFAULT_TIMEOUT
+        ) as response:
+            response.raise_for_status()
+            payload = response.json()
+    except requests.RequestException as exc:
+        # Do not include the original exception text: proxy errors can contain
+        # proxy connection details. The chained exception remains available to
+        # debuggers without printing credentials in normal command output.
+        raise WikiClientError(
+            f"Wiki API request failed ({type(exc).__name__})."
+        ) from exc
+    except ValueError as exc:
+        raise WikiClientError("Wiki API returned invalid JSON.") from exc
+
+    if not isinstance(payload, dict):
+        raise WikiClientError("Wiki API returned an unexpected JSON value.")
+
+    if "error" in payload:
+        error = payload["error"]
+        if isinstance(error, dict):
+            code = error.get("code", "unknown")
+            info = error.get("info", "No error details supplied.")
+            raise WikiClientError(f"Wiki API error {code}: {info}")
+        raise WikiClientError("Wiki API returned an unspecified error.")
+
+    return payload

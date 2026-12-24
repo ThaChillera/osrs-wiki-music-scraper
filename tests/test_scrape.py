@@ -1,0 +1,62 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import scrape
+
+
+class ScrapeTests(unittest.TestCase):
+    @patch("scrape.get_json")
+    def test_extracts_only_unique_ogg_file_links(self, mock_get_json):
+        mock_get_json.return_value = {
+            "parse": {
+                "links": [
+                    {"ns": 0, "title": "File:Not-a-file-link.ogg"},
+                    {"ns": 6, "title": "File:Alpha.ogg"},
+                    {"ns": 6, "*": "File:Beta_Gamma.ogg"},
+                    {"ns": 6, "title": "File:Alpha.ogg"},
+                    {"ns": 6, "title": "File:All's Fairy.ogg"},
+                    {"ns": 6, "title": "File:Ignore.OGG"},
+                    {"ns": 6, "title": "File:Ignore.txt"},
+                ]
+            }
+        }
+
+        urls = scrape.get_ogg_urls(object())
+
+        self.assertEqual(
+            urls,
+            [
+                "/w/File:Alpha.ogg",
+                "/w/File:Beta_Gamma.ogg",
+                "/w/File:All%27s_Fairy.ogg",
+            ],
+        )
+        params = mock_get_json.call_args.args[1]
+        self.assertEqual(params["action"], "parse")
+        self.assertEqual(params["page"], "Music")
+        self.assertEqual(params["prop"], "links")
+
+    @patch("scrape.get_json")
+    def test_malformed_parse_response_fails(self, mock_get_json):
+        mock_get_json.return_value = {"parse": {}}
+        with self.assertRaises(scrape.WikiClientError):
+            scrape.get_ogg_urls(object())
+
+    def test_save_urls_to_file_replaces_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ogg_urls.txt"
+            path.write_text("old content\n", encoding="utf-8")
+
+            scrape.save_urls_to_file(["/w/File:A.ogg", "/w/File:B.ogg"], path)
+
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                "/w/File:A.ogg\n/w/File:B.ogg\n",
+            )
+            self.assertEqual(list(Path(directory).glob("*.tmp")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
