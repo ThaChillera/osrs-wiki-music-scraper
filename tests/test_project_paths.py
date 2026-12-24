@@ -12,36 +12,32 @@ from project_paths import (
 
 class ProjectPathTests(unittest.TestCase):
     def test_uses_xdg_cache_home(self):
-        with patch.dict(os.environ, {"XDG_CACHE_HOME": "/xdg/cache"}):
+        cache_home = Path.cwd() / "xdg-cache"
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_home)}):
+            expected_dir = cache_home / "osrs-wiki-scraper"
+            self.assertEqual(get_cache_dir(), expected_dir)
             self.assertEqual(
-                get_cache_dir(), Path("/xdg/cache/osrs-wiki-scraper")
+                get_ogg_urls_path(), expected_dir / "ogg_urls.txt"
             )
             self.assertEqual(
-                get_ogg_urls_path(),
-                Path("/xdg/cache/osrs-wiki-scraper/ogg_urls.txt"),
-            )
-            self.assertEqual(
-                get_metadata_cache_path(),
-                Path("/xdg/cache/osrs-wiki-scraper/metadata.json"),
+                get_metadata_cache_path(), expected_dir / "metadata.json"
             )
 
     def test_uses_home_cache_when_xdg_cache_home_is_unset(self):
+        home = Path.cwd()
         with patch.dict(os.environ, {}, clear=True):
-            with patch(
-                "project_paths.Path.home", return_value=Path("/home/alice")
-            ):
+            with patch("project_paths.Path.home", return_value=home):
                 self.assertEqual(
                     get_ogg_urls_path(),
-                    Path("/home/alice/.cache/osrs-wiki-scraper/ogg_urls.txt"),
+                    home / ".cache" / "osrs-wiki-scraper" / "ogg_urls.txt",
                 )
 
     def test_empty_xdg_cache_home_uses_home_cache(self):
+        home = Path.cwd()
         with patch.dict(os.environ, {"XDG_CACHE_HOME": ""}):
-            with patch(
-                "project_paths.Path.home", return_value=Path("/home/alice")
-            ):
+            with patch("project_paths.Path.home", return_value=home):
                 self.assertEqual(
-                    get_cache_dir(), Path("/home/alice/.cache/osrs-wiki-scraper")
+                    get_cache_dir(), home / ".cache" / "osrs-wiki-scraper"
                 )
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from audio_metadata import file_title_from_url
-from cache import CACHE_TTL_SECONDS, atomic_write_text, read_text_if_fresh
+from cache import CACHE_TTL_DESCRIPTION, atomic_write_text, read_text_if_fresh
 from project_paths import get_ogg_urls_path
 from wiki_client import WikiClientError, create_session, get_json
 
@@ -61,7 +61,7 @@ def get_ogg_urls(session, page="Music"):
 
 
 def load_cached_urls(filename=None, now=None):
-    """Load a fresh URL list only when its count and contents validate."""
+    """Load a URL list within the TTL only when its count and contents validate."""
     path = get_ogg_urls_path() if filename is None else Path(filename)
     text = read_text_if_fresh(path, now)
     if text is None:
@@ -111,7 +111,7 @@ def main(argv=None):
         if urls is not None:
             print(
                 f"Using {len(urls)} cached OGG File links from {output_path} "
-                f"({CACHE_TTL_SECONDS // 3600}-hour TTL)."
+                f"({CACHE_TTL_DESCRIPTION} TTL)."
             )
             return
 

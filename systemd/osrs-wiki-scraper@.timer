@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the OSRS wiki music scraper daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+AccuracySec=1min
+Unit=osrs-wiki-scraper@%i.service
+
+[Install]
+WantedBy=timers.target

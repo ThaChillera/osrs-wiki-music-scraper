@@ -12,7 +12,10 @@ from cache import (
 
 
 class CacheTests(unittest.TestCase):
-    def test_cache_expires_after_exactly_one_day(self):
+    def test_ttl_is_twenty_three_hours_and_thirty_minutes(self):
+        self.assertEqual(CACHE_TTL_SECONDS, 84_600)
+
+    def test_cache_expires_after_exactly_twenty_three_hours_and_thirty_minutes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cache.txt"
             path.write_text("cached\n", encoding="utf-8")

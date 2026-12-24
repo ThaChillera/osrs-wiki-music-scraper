@@ -1,15 +1,16 @@
-"""One-day cache freshness checks and atomic cache writes."""
+"""Cache freshness checks and atomic cache writes."""
 
 import json
 import tempfile
 import time
 from pathlib import Path
 
-CACHE_TTL_SECONDS = 24 * 60 * 60
+CACHE_TTL_SECONDS = 23 * 60 * 60 + 30 * 60
+CACHE_TTL_DESCRIPTION = "23 hours 30 minutes"
 
 
 def is_cache_fresh(path, now=None):
-    """Return whether a cache file exists and is less than one day old."""
+    """Return whether a cache file exists and is within the cache TTL."""
     path = Path(path)
     current_time = time.time() if now is None else now
     try:

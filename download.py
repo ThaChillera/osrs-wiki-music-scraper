@@ -16,7 +16,7 @@ from audio_metadata import (
     resolve_audio_files,
     save_metadata_cache,
 )
-from cache import CACHE_TTL_SECONDS
+from cache import CACHE_TTL_DESCRIPTION
 from errors import DownloadError
 from wiki_client import WikiClientError, create_session
 
@@ -57,7 +57,7 @@ def download_all(
     if from_cache:
         print(
             f"Using {len(audio_files)} cached metadata records "
-            f"({CACHE_TTL_SECONDS // 3600}-hour TTL)."
+            f"({CACHE_TTL_DESCRIPTION} TTL)."
         )
     else:
         print(f"Resolved {len(audio_files)} OGG audio files through the wiki API.")

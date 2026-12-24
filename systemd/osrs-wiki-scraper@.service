@@ -1,0 +1,10 @@
+[Unit]
+Description=Download music linked from the OSRS wiki Music page
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/osrs-wiki-music-scraper
+ExecStart=/opt/osrs-wiki-music-scraper/run.sh "%I"
+TimeoutStartSec=0

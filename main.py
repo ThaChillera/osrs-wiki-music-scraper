@@ -24,7 +24,7 @@ def main(argv=None):
     parser.add_argument(
         "--refresh",
         action="store_true",
-        help="refresh the one-day scrape and metadata caches",
+        help="refresh the scrape and metadata caches",
     )
     parser.add_argument(
         "--download-delay",

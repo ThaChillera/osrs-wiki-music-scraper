@@ -76,7 +76,7 @@ class ScrapeTests(unittest.TestCase):
                     f"{scrape.CACHE_HEADER_PREFIX}1\n/w/File:Alpha.ogg\n"
                 )
 
-    def test_cached_urls_expire_after_one_day(self):
+    def test_cached_urls_expire_after_twenty_three_hours_and_thirty_minutes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ogg_urls.txt"
             scrape.save_urls_to_file(["/w/File:Alpha.ogg"], path)

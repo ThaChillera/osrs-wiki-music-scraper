@@ -29,7 +29,7 @@ class MetadataCacheTests(unittest.TestCase):
             save_metadata_cache([self.record], self.titles, path)
             self.assertEqual(load_metadata_cache(self.titles, path), [self.record])
 
-    def test_cache_expires_after_one_day(self):
+    def test_cache_expires_after_twenty_three_hours_and_thirty_minutes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metadata.json"
             save_metadata_cache([self.record], self.titles, path)
