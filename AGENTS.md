@@ -14,8 +14,10 @@
 
 ## Required proxy usage
 
-- **Proxy usage is required for every live OSRS wiki request**, including scraping, downloading, and manual wiki verification. Do not fall back to a direct connection if the proxy fails.
-- From the repository root, run `source proxy.sh` and explicitly pass `MY_SOCKS_PROXY_URL` to the client (for example, `curl --proxy "$MY_SOCKS_PROXY_URL" ...`). Sourcing alone does not enable the commented `HTTP_PROXY`/`HTTPS_PROXY` assignments or configure Python's `requests`.
+- **Proxy usage is required for every runtime outbound request**, including OSRS wiki pages, APIs and audio downloads; MusicBrainz search and release-detail requests; and manual verification of any of these services. This applies to Python `requests` sessions, `curl`, and any future client. Do not fall back to a direct connection if the proxy fails.
+- The only intentional direct request is the public-IP baseline check used to verify the proxy. It must not retrieve project data. Every actual project retrieval, including MusicBrainz, must use the proxy.
+- From the repository root, run `source proxy.sh` and explicitly pass `MY_SOCKS_PROXY_URL` to every client (for example, `curl --proxy "$MY_SOCKS_PROXY_URL" ...`). Sourcing alone does not enable the commented `HTTP_PROXY`/`HTTPS_PROXY` assignments or configure Python's `requests`.
+- Live MusicBrainz clients must use the shared proxy-enforcing session factory in `http_client.py` or configure the same explicit SOCKS proxy themselves. Bare `requests.Session()` / `requests.get()` calls are not permitted for live project requests.
 - Preserve the shell-safe quoting in `proxy.sh`; its literal credential contains shell-significant characters. Never print the proxy URL or credential.
 - Before live retrieval, verify that direct and proxied public-IP checks return different addresses. Stop and diagnose the proxy if the proxied check fails or returns the direct address.
 
@@ -38,4 +40,4 @@
 
 ## Sensitive file
 
-- `proxy.sh` contains a hard-coded proxy credential; do not print, copy, or commit it elsewhere. Sourcing exports `MY_SOCKS_PROXY_URL`, but the standard `HTTP_PROXY`/`HTTPS_PROXY` assignments remain commented out and must be configured explicitly when needed.
+- `proxy.sh` contains a hard-coded proxy credential; do not print, copy, or commit it elsewhere. Sourcing exports `MY_SOCKS_PROXY_URL`, but the standard `HTTP_PROXY`/`HTTPS_PROXY` assignments remain commented out and must still be configured explicitly on each client.

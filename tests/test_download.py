@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,8 @@ def audio_file(filename="Track.ogg", size=4, url=None):
         filename=filename,
         mime="application/ogg",
         expected_size=size,
+        title=filename[:-4].replace("_", " "),
+        remote_sha1=hashlib.sha1(b"OggS").hexdigest(),
     )
 
 
@@ -58,6 +61,7 @@ class DownloadTests(unittest.TestCase):
                                 "url": f"https://oldschool.runescape.wiki/images/{name}.ogg?version",
                                 "size": 4,
                                 "mime": "application/ogg",
+                                "sha1": "a" * 40,
                             }
                         ],
                     }
@@ -68,7 +72,13 @@ class DownloadTests(unittest.TestCase):
         records = audio_metadata.resolve_audio_files(object(), titles)
 
         self.assertEqual(len(records), 51)
+        self.assertEqual(records[0].remote_sha1, "a" * 40)
+        self.assertEqual(records[0].title, "Track 0")
         self.assertEqual(mock_get_json.call_count, 2)
+        self.assertEqual(
+            mock_get_json.call_args_list[0].args[1]["iiprop"],
+            "url|size|mime|sha1",
+        )
         batch_sizes = [
             len(call.args[1]["titles"].split("|"))
             for call in mock_get_json.call_args_list
@@ -93,6 +103,7 @@ class DownloadTests(unittest.TestCase):
                                 "url": "https://oldschool.runescape.wiki/images/New_name.ogg",
                                 "size": 4,
                                 "mime": "application/ogg",
+                                "sha1": "a" * 40,
                             }
                         ],
                     }
@@ -133,6 +144,7 @@ class DownloadTests(unittest.TestCase):
                                         "url": "https://oldschool.runescape.wiki/images/C.ogg",
                                         "size": 4,
                                         "mime": "application/ogg",
+                                        "sha1": "a" * 40,
                                     }
                                 ],
                             }
@@ -185,6 +197,7 @@ class DownloadTests(unittest.TestCase):
                                         ),
                                         "size": 4,
                                         "mime": "application/ogg",
+                                        "sha1": "a" * 40,
                                     }
                                 ],
                             }
@@ -220,6 +233,7 @@ class DownloadTests(unittest.TestCase):
                                         "url": "https://oldschool.runescape.wiki/images/A.ogg",
                                         "size": 4,
                                         "mime": "application/ogg",
+                                        "sha1": "a" * 40,
                                     }
                                 ],
                             }
@@ -237,6 +251,7 @@ class DownloadTests(unittest.TestCase):
                                     "url": "https://oldschool.runescape.wiki/images/B.ogg",
                                     "size": 4,
                                     "mime": "application/ogg",
+                                    "sha1": "a" * 40,
                                 }
                             ],
                         }
@@ -261,11 +276,13 @@ class DownloadTests(unittest.TestCase):
             "url": "https://oldschool.runescape.wiki/images/Current.ogg",
             "size": 4,
             "mime": "application/ogg",
+            "sha1": "a" * 40,
         }
         older_info = {
             "url": "https://oldschool.runescape.wiki/images/Older.ogg",
             "size": 999,
             "mime": "application/ogg",
+            "sha1": "b" * 40,
         }
         mock_get_json.side_effect = [
             {
@@ -319,6 +336,7 @@ class DownloadTests(unittest.TestCase):
                                         ),
                                         "size": 4,
                                         "mime": "application/ogg",
+                                        "sha1": "a" * 40,
                                     }
                                 ],
                             }
@@ -367,6 +385,7 @@ class DownloadTests(unittest.TestCase):
                                 "url": "https://oldschool.runescape.wiki/images/TRACK.ogg",
                                 "size": 4,
                                 "mime": "application/ogg",
+                                "sha1": "a" * 40,
                             }
                         ],
                     }
@@ -392,6 +411,7 @@ class DownloadTests(unittest.TestCase):
                                 "url": "https://oldschool.runescape.wiki/images/Track.ogg",
                                 "size": 4,
                                 "mime": "application/ogg",
+                                "sha1": "a" * 40,
                             }
                         ],
                     }
@@ -431,6 +451,28 @@ class DownloadTests(unittest.TestCase):
                     audio_metadata.resolve_audio_files(object(), ["File:Track.ogg"])
 
     @patch("audio_metadata.get_json")
+    def test_missing_or_invalid_sha1_metadata_is_rejected(self, mock_get_json):
+        for sha1 in (None, "", "ABC", 4):
+            with self.subTest(sha1=sha1):
+                info = {
+                    "url": "https://oldschool.runescape.wiki/images/Track.ogg",
+                    "size": 4,
+                    "mime": "application/ogg",
+                }
+                if sha1 is not None:
+                    info["sha1"] = sha1
+                mock_get_json.return_value = {
+                    "query": {
+                        "pages": [
+                            {"title": "File:Track.ogg", "imageinfo": [info]}
+                        ]
+                    }
+                }
+
+                with self.assertRaisesRegex(DownloadError, "SHA-1 metadata"):
+                    audio_metadata.resolve_audio_files(object(), ["File:Track.ogg"])
+
+    @patch("audio_metadata.get_json")
     def test_missing_file_page_fails_resolution(self, mock_get_json):
         mock_get_json.return_value = {
             "query": {"pages": [{"title": "File:Missing.ogg", "missing": True}]}
@@ -438,7 +480,7 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaisesRegex(DownloadError, "Missing.ogg"):
             audio_metadata.resolve_audio_files(object(), ["File:Missing.ogg"])
 
-    def test_download_writes_complete_file_atomically(self):
+    def test_download_writes_raw_temporary_file_without_tagging_or_promotion(self):
         response = MagicMock()
         response.__enter__.return_value = response
         response.status_code = 200
@@ -447,34 +489,17 @@ class DownloadTests(unittest.TestCase):
         session.get.return_value = response
 
         with tempfile.TemporaryDirectory() as directory:
-            result = audio_downloader.download_file(session, audio_file(), directory)
+            result = audio_downloader.download_to_temporary(
+                session, audio_file(), directory
+            )
             destination = Path(directory) / "Track.ogg"
-            self.assertEqual(result, "downloaded")
-            self.assertEqual(destination.read_bytes(), b"OggS")
-            self.assertFalse((Path(directory) / "Track.ogg.part").exists())
+            temporary = Path(directory) / "Track.ogg.part"
 
-    def test_existing_file_with_expected_size_is_skipped(self):
-        session = MagicMock()
-        with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "Track.ogg"
-            destination.write_bytes(b"OggS")
-
-            result = audio_downloader.download_file(session, audio_file(), directory)
-
-            self.assertEqual(result, "skipped")
-            session.get.assert_not_called()
-
-    def test_existing_file_with_wrong_size_is_not_overwritten(self):
-        session = MagicMock()
-        with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "Track.ogg"
-            destination.write_bytes(b"old")
-
-            with self.assertRaises(DownloadError):
-                audio_downloader.download_file(session, audio_file(), directory)
-
-            self.assertEqual(destination.read_bytes(), b"old")
-            session.get.assert_not_called()
+            # b"OggS" is not a taggable Ogg stream. Success here demonstrates
+            # that transfer does not invoke the separate tagging step.
+            self.assertEqual(result, temporary)
+            self.assertEqual(temporary.read_bytes(), b"OggS")
+            self.assertFalse(destination.exists())
 
     def test_incomplete_download_leaves_no_final_or_partial_file(self):
         response = MagicMock()
@@ -486,7 +511,7 @@ class DownloadTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(DownloadError):
-                audio_downloader.download_file(session, audio_file(size=4), directory)
+                audio_downloader.download_to_temporary(session, audio_file(size=4), directory)
 
             self.assertFalse((Path(directory) / "Track.ogg").exists())
             self.assertFalse((Path(directory) / "Track.ogg.part").exists())

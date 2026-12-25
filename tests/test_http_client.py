@@ -4,13 +4,13 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from wiki_client import API_URL, WikiClientError, create_session, get_json
+from http_client import API_URL, HttpClientError, create_session, get_json
 
 
-class WikiClientTests(unittest.TestCase):
+class HttpClientTests(unittest.TestCase):
     def test_missing_proxy_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(WikiClientError):
+            with self.assertRaises(HttpClientError):
                 create_session()
 
     def test_non_socks_or_unsupported_proxy_schemes_fail_closed(self):
@@ -22,7 +22,7 @@ class WikiClientTests(unittest.TestCase):
         for proxy in proxies:
             with self.subTest(proxy=proxy.split(":", 1)[0]):
                 with patch.dict(os.environ, {"MY_SOCKS_PROXY_URL": proxy}):
-                    with self.assertRaises(WikiClientError) as raised:
+                    with self.assertRaises(HttpClientError) as raised:
                         create_session()
                 self.assertNotIn("secret", str(raised.exception))
 
@@ -31,7 +31,7 @@ class WikiClientTests(unittest.TestCase):
         for proxy in proxies:
             with self.subTest(proxy=proxy):
                 with patch.dict(os.environ, {"MY_SOCKS_PROXY_URL": proxy}):
-                    with self.assertRaises(WikiClientError):
+                    with self.assertRaises(HttpClientError):
                         create_session()
 
     def test_session_explicitly_uses_proxy_for_both_schemes(self):
@@ -83,7 +83,7 @@ class WikiClientTests(unittest.TestCase):
         session = MagicMock()
         session.get.return_value = response
 
-        with self.assertRaisesRegex(WikiClientError, "badtitle"):
+        with self.assertRaisesRegex(HttpClientError, "badtitle"):
             get_json(session, {})
 
     def test_request_error_does_not_expose_proxy_details(self):
@@ -92,7 +92,7 @@ class WikiClientTests(unittest.TestCase):
             "socks5h://user:secret@proxy.invalid:1080"
         )
 
-        with self.assertRaises(WikiClientError) as raised:
+        with self.assertRaises(HttpClientError) as raised:
             get_json(session, {})
 
         self.assertNotIn("secret", str(raised.exception))

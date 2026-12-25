@@ -44,7 +44,7 @@ class ScrapeTests(unittest.TestCase):
     @patch("scrape.get_json")
     def test_malformed_parse_response_fails(self, mock_get_json):
         mock_get_json.return_value = {"parse": {}}
-        with self.assertRaises(scrape.WikiClientError):
+        with self.assertRaises(scrape.HttpClientError):
             scrape.get_ogg_urls(object())
 
     def test_save_urls_to_file_replaces_content(self):

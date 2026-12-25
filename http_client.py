@@ -1,4 +1,4 @@
-"""Shared, proxy-enforcing HTTP client for the OSRS wiki."""
+"""Shared, proxy-enforcing HTTP client for all project requests."""
 
 import os
 from urllib.parse import urlsplit
@@ -12,8 +12,8 @@ USER_AGENT = "osrs-wiki-music-scraper/2.0 (MediaWiki API client)"
 DEFAULT_TIMEOUT = (10, 60)
 
 
-class WikiClientError(RuntimeError):
-    """Raised when the wiki cannot be queried successfully."""
+class HttpClientError(RuntimeError):
+    """Raised when a proxied client cannot be configured or queried."""
 
 
 def create_session(retry_total=4):
@@ -27,7 +27,7 @@ def create_session(retry_total=4):
 
     proxy_url = os.environ.get("MY_SOCKS_PROXY_URL")
     if not proxy_url:
-        raise WikiClientError(
+        raise HttpClientError(
             "MY_SOCKS_PROXY_URL is not set. Run 'source proxy.sh' from the "
             "repository root before running the scraper or downloader."
         )
@@ -37,10 +37,10 @@ def create_session(retry_total=4):
         # Accessing port validates it without including the URL in errors.
         parsed_proxy.port
     except ValueError as exc:
-        raise WikiClientError("MY_SOCKS_PROXY_URL is not a valid proxy URL.") from exc
+        raise HttpClientError("MY_SOCKS_PROXY_URL is not a valid proxy URL.") from exc
 
     if parsed_proxy.scheme.lower() not in {"socks5", "socks5h"} or not parsed_proxy.hostname:
-        raise WikiClientError(
+        raise HttpClientError(
             "MY_SOCKS_PROXY_URL must use socks5:// or socks5h:// and include a host."
         )
 
@@ -81,21 +81,21 @@ def get_json(session, params):
         # Do not include the original exception text: proxy errors can contain
         # proxy connection details. The chained exception remains available to
         # debuggers without printing credentials in normal command output.
-        raise WikiClientError(
+        raise HttpClientError(
             f"Wiki API request failed ({type(exc).__name__})."
         ) from exc
     except ValueError as exc:
-        raise WikiClientError("Wiki API returned invalid JSON.") from exc
+        raise HttpClientError("Wiki API returned invalid JSON.") from exc
 
     if not isinstance(payload, dict):
-        raise WikiClientError("Wiki API returned an unexpected JSON value.")
+        raise HttpClientError("Wiki API returned an unexpected JSON value.")
 
     if "error" in payload:
         error = payload["error"]
         if isinstance(error, dict):
             code = error.get("code", "unknown")
             info = error.get("info", "No error details supplied.")
-            raise WikiClientError(f"Wiki API error {code}: {info}")
-        raise WikiClientError("Wiki API returned an unspecified error.")
+            raise HttpClientError(f"Wiki API error {code}: {info}")
+        raise HttpClientError("Wiki API returned an unspecified error.")
 
     return payload

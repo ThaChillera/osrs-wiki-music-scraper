@@ -1,6 +1,7 @@
-"""Pacers, bounded retries, and atomic file transfer for OGG audio."""
+"""Pacers, bounded retries, and verified temporary transfers for OGG audio."""
 
 import argparse
+import hashlib
 import math
 import time
 from pathlib import Path
@@ -71,27 +72,29 @@ def _retry_delay(attempt, retry_after):
     return max(backoff, requested_delay)
 
 
-def download_file(session, audio, output_dir, pacer=None):
-    """Download one file atomically, returning 'downloaded' or 'skipped'."""
-    output_dir = Path(output_dir)
-    destination = output_dir / audio.filename
+def download_to_temporary(session, audio, output_dir, pacer=None):
+    """Download verified original bytes to ``NAME.ogg.part`` and return its path.
 
-    if destination.exists():
-        if not destination.is_file():
-            raise DownloadError(f"Existing output path is not a file: {destination}")
-        actual_size = destination.stat().st_size
-        if actual_size != audio.expected_size:
-            raise DownloadError(
-                f"Existing file {destination} has size {actual_size}; expected "
-                f"{audio.expected_size}. Refusing to overwrite it."
-            )
-        return "skipped"
+    This step only performs transfer and size/SHA-1 verification. It does not
+    inspect the destination, apply tags, or promote the temporary file. The
+    update coordinator owns those separate steps and final cleanup.
+    """
+    output_dir = Path(output_dir)
+    expected_sha1 = audio.remote_sha1
+    if (
+        not isinstance(expected_sha1, str)
+        or len(expected_sha1) != 40
+        or any(character not in "0123456789abcdef" for character in expected_sha1)
+    ):
+        raise DownloadError(
+            f"Download failed for {audio.filename}: invalid remote SHA-1 metadata."
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.name + ".part")
+    temporary = output_dir / (audio.filename + ".part")
+    _remove_temporary_file(temporary)
     url = audio.url
     redirect_count = 0
-    last_request_error = None
 
     attempt = 0
     while True:
@@ -130,19 +133,27 @@ def download_file(session, audio, output_dir, pacer=None):
                         f"Download failed for {audio.filename}: HTTP {status}"
                     )
                 else:
+                    digest = hashlib.sha1()
+                    actual_size = 0
                     with temporary.open("wb") as output_file:
                         for chunk in response.iter_content(chunk_size=128 * 1024):
                             if chunk:
                                 output_file.write(chunk)
+                                digest.update(chunk)
+                                actual_size += len(chunk)
 
-                    actual_size = temporary.stat().st_size
                     if actual_size != audio.expected_size:
                         raise DownloadError(
                             f"Downloaded file {audio.filename} has size {actual_size}; "
                             f"expected {audio.expected_size}."
                         )
-                    temporary.replace(destination)
-                    return "downloaded"
+                    actual_sha1 = digest.hexdigest()
+                    if actual_sha1 != expected_sha1:
+                        raise DownloadError(
+                            f"Downloaded file {audio.filename} has SHA-1 {actual_sha1}; "
+                            f"expected {expected_sha1}."
+                        )
+                    return temporary
         except DownloadError:
             _remove_temporary_file(temporary)
             raise

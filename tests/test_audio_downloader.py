@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from audio_downloader import (
     RequestPacer,
-    download_file,
+    download_to_temporary,
     non_negative_float,
 )
 from audio_metadata import AudioFile
@@ -30,6 +31,8 @@ def make_audio():
         filename="Track.ogg",
         mime="application/ogg",
         expected_size=4,
+        title="Track",
+        remote_sha1=hashlib.sha1(b"OggS").hexdigest(),
     )
 
 
@@ -64,24 +67,24 @@ class AudioDownloaderTests(unittest.TestCase):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     non_negative_float(value)
 
-    def test_existing_file_skips_pacing_and_request(self):
+    def test_existing_destination_is_not_inspected_or_promoted(self):
         session = MagicMock()
+        session.get.return_value = make_response(200, [b"OggS"])
         pacer = MagicMock()
-        audio = AudioFile(
-            source_title="File:Track.ogg",
-            page_title="File:Track.ogg",
-            url="https://oldschool.runescape.wiki/images/Track.ogg",
-            filename="Track.ogg",
-            mime="application/ogg",
-            expected_size=4,
-        )
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "Track.ogg").write_bytes(b"OggS")
-            result = download_file(session, audio, directory, pacer=pacer)
+            destination = Path(directory) / "Track.ogg"
+            destination.write_bytes(b"old")
 
-        self.assertEqual(result, "skipped")
-        pacer.wait.assert_not_called()
-        session.get.assert_not_called()
+            result = download_to_temporary(
+                session, make_audio(), directory, pacer=pacer
+            )
+
+            self.assertEqual(result, Path(directory) / "Track.ogg.part")
+            self.assertEqual(result.read_bytes(), b"OggS")
+            self.assertEqual(destination.read_bytes(), b"old")
+
+        pacer.wait.assert_called_once_with()
+        session.get.assert_called_once()
 
     def test_actual_request_is_paced(self):
         events = []
@@ -106,10 +109,12 @@ class AudioDownloaderTests(unittest.TestCase):
             filename="Track.ogg",
             mime="application/ogg",
             expected_size=4,
+            title="Track",
+            remote_sha1=hashlib.sha1(b"OggS").hexdigest(),
         )
 
         with tempfile.TemporaryDirectory() as directory:
-            download_file(session, audio, directory, pacer=pacer)
+            download_to_temporary(session, audio, directory, pacer=pacer)
 
         self.assertEqual(events, ["wait", "get"])
 
@@ -123,11 +128,11 @@ class AudioDownloaderTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with patch("audio_downloader.time.sleep") as sleep:
-                result = download_file(
+                result = download_to_temporary(
                     session, make_audio(), directory, pacer=pacer
                 )
 
-        self.assertEqual(result, "downloaded")
+        self.assertEqual(result.name, "Track.ogg.part")
         self.assertEqual(pacer.wait.call_count, 2)
         sleep.assert_called_once_with(2.0)
         for call in session.get.call_args_list:
@@ -144,9 +149,9 @@ class AudioDownloaderTests(unittest.TestCase):
         pacer = MagicMock()
 
         with tempfile.TemporaryDirectory() as directory:
-            result = download_file(session, make_audio(), directory, pacer=pacer)
+            result = download_to_temporary(session, make_audio(), directory, pacer=pacer)
 
-        self.assertEqual(result, "downloaded")
+        self.assertEqual(result.name, "Track.ogg.part")
         self.assertEqual(pacer.wait.call_count, 2)
         self.assertEqual(
             session.get.call_args_list[1].args[0],
@@ -167,9 +172,9 @@ class AudioDownloaderTests(unittest.TestCase):
         pacer = MagicMock()
 
         with tempfile.TemporaryDirectory() as directory:
-            result = download_file(session, make_audio(), directory, pacer=pacer)
+            result = download_to_temporary(session, make_audio(), directory, pacer=pacer)
 
-        self.assertEqual(result, "downloaded")
+        self.assertEqual(result.name, "Track.ogg.part")
         self.assertEqual(session.get.call_count, 6)
         self.assertEqual(pacer.wait.call_count, 6)
 
@@ -183,7 +188,7 @@ class AudioDownloaderTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(DownloadError, "redirect limit"):
-                download_file(session, make_audio(), directory, pacer=pacer)
+                download_to_temporary(session, make_audio(), directory, pacer=pacer)
 
         self.assertEqual(session.get.call_count, 6)
         self.assertEqual(pacer.wait.call_count, 6)

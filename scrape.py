@@ -8,7 +8,7 @@ from urllib.parse import quote
 from audio_metadata import file_title_from_url
 from cache import CACHE_TTL_DESCRIPTION, atomic_write_text, read_text_if_fresh
 from project_paths import get_ogg_urls_path
-from wiki_client import WikiClientError, create_session, get_json
+from http_client import HttpClientError, create_session, get_json
 
 FILE_NAMESPACE = 6
 CACHE_HEADER_PREFIX = "# osrs-wiki-scraper_v1 count="
@@ -31,11 +31,11 @@ def get_ogg_urls(session, page="Music"):
     try:
         links = payload["parse"]["links"]
     except (KeyError, TypeError) as exc:
-        raise WikiClientError(
+        raise HttpClientError(
             "Wiki API response did not contain parsed page links."
         ) from exc
     if not isinstance(links, list):
-        raise WikiClientError("Wiki API returned an invalid parsed-link list.")
+        raise HttpClientError("Wiki API returned an invalid parsed-link list.")
 
     urls = []
     seen = set()
@@ -119,7 +119,7 @@ def main(argv=None):
         urls = get_ogg_urls(session)
 
     if not urls:
-        raise WikiClientError(
+        raise HttpClientError(
             "No OGG File links were found; refusing to replace ogg_urls.txt."
         )
 
@@ -130,6 +130,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
-    except (WikiClientError, OSError, ValueError) as exc:
+    except (HttpClientError, OSError, ValueError) as exc:
         print(f"Scrape failed: {exc}", file=sys.stderr)
         sys.exit(1)

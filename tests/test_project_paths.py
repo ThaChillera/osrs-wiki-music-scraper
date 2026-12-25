@@ -6,6 +6,7 @@ from unittest.mock import patch
 from project_paths import (
     get_cache_dir,
     get_metadata_cache_path,
+    get_musicbrainz_cache_path,
     get_ogg_urls_path,
 )
 
@@ -21,6 +22,9 @@ class ProjectPathTests(unittest.TestCase):
             )
             self.assertEqual(
                 get_metadata_cache_path(), expected_dir / "metadata.json"
+            )
+            self.assertEqual(
+                get_musicbrainz_cache_path(), expected_dir / "musicbrainz.json"
             )
 
     def test_uses_home_cache_when_xdg_cache_home_is_unset(self):

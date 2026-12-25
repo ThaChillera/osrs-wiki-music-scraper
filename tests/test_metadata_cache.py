@@ -21,6 +21,13 @@ class MetadataCacheTests(unittest.TestCase):
             filename="Track.ogg",
             mime="application/ogg",
             expected_size=4,
+            title="Track",
+            artist="Ian Taylor",
+            album="Example Album",
+            albums=("Example Album",),
+            musicbrainz_albumid="9b740e16-e7cc-44f0-bd8c-f87dd744641b",
+            musicbrainz_albumids=("9b740e16-e7cc-44f0-bd8c-f87dd744641b",),
+            remote_sha1="a" * 40,
         )
 
     def test_round_trip(self):
@@ -54,6 +61,8 @@ class MetadataCacheTests(unittest.TestCase):
             filename="Other.ogg",
             mime="application/ogg",
             expected_size=4,
+            title="Other",
+            remote_sha1="b" * 40,
         )
         titles = [self.record.source_title, other.source_title]
         with tempfile.TemporaryDirectory() as directory:
@@ -73,6 +82,13 @@ class MetadataCacheTests(unittest.TestCase):
             filename=self.record.filename,
             mime=self.record.mime,
             expected_size=self.record.expected_size,
+            title=self.record.title,
+            artist=self.record.artist,
+            album=self.record.album,
+            albums=self.record.albums,
+            musicbrainz_albumid=self.record.musicbrainz_albumid,
+            musicbrainz_albumids=self.record.musicbrainz_albumids,
+            remote_sha1=self.record.remote_sha1,
         )
         titles = [self.record.source_title, alias.source_title]
         with tempfile.TemporaryDirectory() as directory:
@@ -81,6 +97,37 @@ class MetadataCacheTests(unittest.TestCase):
             self.assertEqual(
                 load_metadata_cache(titles, path), [self.record, alias]
             )
+
+    def test_old_cache_version_is_an_automatic_miss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "metadata.json"
+            save_metadata_cache([self.record], self.titles, path)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["version"] = 4
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            self.assertIsNone(load_metadata_cache(self.titles, path))
+
+    def test_new_fields_are_validated(self):
+        invalid_values = {
+            "title": "",
+            "artist": None,
+            "album": 4,
+            "albums": "Example Album",
+            "musicbrainz_albumid": "not-a-release-uuid",
+            "musicbrainz_albumids": "not-a-list",
+            "remote_sha1": "not-a-sha1",
+        }
+        for field, value in invalid_values.items():
+            with self.subTest(field=field):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "metadata.json"
+                    save_metadata_cache([self.record], self.titles, path)
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    payload["files"][0][field] = value
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+
+                    self.assertIsNone(load_metadata_cache(self.titles, path))
 
     def test_malformed_cache_is_a_miss(self):
         with tempfile.TemporaryDirectory() as directory:

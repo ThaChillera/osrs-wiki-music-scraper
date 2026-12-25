@@ -20,9 +20,24 @@ Optional settings follow the destination:
 ```
 
 - `--download-delay SECONDS` sets the minimum interval between audio request starts, including retries and redirects. The default is **0.25 seconds**; downloads remain sequential. Set it to `0` for no added delay.
-- `--refresh` bypasses and replaces both caches before downloading.
+- `--refresh` bypasses and replaces the scrape and resolved-metadata caches, then checks each local file's source SHA-1. Files whose remote audio hash is unchanged are not downloaded again.
 
-`run.sh` sources `proxy.sh`, verifies the proxy with direct and proxied public-IP checks, prepares `.venv`, installs `requirements.txt`, and runs `main.py`. It uses an existing valid `.venv/bin/python` first, so virtualenv activation and a system Python on `PATH` are unnecessary. Only virtualenv creation searches for `python3` or `python`. Python 3.10 or newer and `curl` are required. Omitting `OUTPUT_DIR` produces a usage error before proxy or network steps.
+`run.sh` sources `proxy.sh`, verifies the proxy with direct and proxied public-IP checks, prepares `.venv`, installs `requirements.txt`, and runs `main.py`. Every runtime outbound request—including OSRS wiki, audio, and MusicBrainz requests—must use this proxy; only the public-IP baseline check is intentionally direct. The script uses an existing valid `.venv/bin/python` first, so virtualenv activation and a system Python on `PATH` are unnecessary. Only virtualenv creation searches for `python3` or `python`. Python 3.10 or newer and `curl` are required. Omitting `OUTPUT_DIR` produces a usage error before proxy or network steps.
+
+## Metadata and Ogg Vorbis tags
+
+Track articles are discovered through the wiki's music-track categories. Their explicit `Infobox Music` `file` fields are mapped back to the scraped File titles; ambiguous mappings are rejected rather than guessed. The following Vorbis comments are managed:
+
+| Comment | Source and behavior |
+| --- | --- |
+| `TITLE` | The track article's `name`. A cleaned File title is used only when no track name is available. |
+| `ARTIST` | The article's `composer` value(s), with multiple composers separated by semicolons. Unknown composers are left unset and reported. |
+| `ALBUM` | Only explicit article `album` values. Multiple values are semicolon-separated; no default album is substituted. |
+| `MUSICBRAINZ_ALBUMID` | A MusicBrainz **release** UUID from a confident automated match or a reviewed manual override. Multi-release songs carry repeated comments in album order. Unresolved assignments remain unset and are reported. |
+
+MusicBrainz lookups are resolved once per distinct single-album/track set, use the same required SOCKS proxy as wiki requests, and are paced to respect the rate limit. Album searches and comparisons normalize punctuation and known `(OSRS)` / `(Original Soundtrack)` suffixes, with a raw-title fallback when a normalized search is empty. Reviewed track-title and artist-name aliases handle documented variants; explicit original composers—or the primary composer when no role is stated—are required, while additional arrangers are optional. Multi-album tracks retain all explicit values and can receive multiple release IDs. Reviewed assignments in `musicbrainz_overrides.json` take precedence over automated matching. Version 2 stores compact `{album, release_id, songs}` groups; a song may appear in multiple groups, and the loader validates the data and orders each song’s IDs by its current wiki album list. Transient failures receive up to **60 attempts per request**, honoring `Retry-After`. Matched, missing, and ambiguous outcomes are cached persistently using matcher cache version 3. The default User-Agent includes the app version and [project repository](https://github.com/ThaChillera/osrs-wiki-music-scraper) as its contact URL; set `MUSICBRAINZ_USER_AGENT` to override it. Cover-art downloading and embedding are **not** implemented.
+
+Every managed file also contains `OSRS_WIKI_MANAGED=1`, `OSRS_WIKI_MANAGED_VERSION=1`, and `OSRS_WIKI_SOURCE_SHA1=<original remote audio SHA-1>`. The source comment records the untagged remote version; it is not the hash of the tagged local file.
 
 ## Daily systemd timer
 
@@ -98,40 +113,51 @@ Only virtualenv creation depends on finding `python3` or `python` on the service
 The scraper and downloader share `project_paths.py` to locate these files:
 
 - Scrape list: `$XDG_CACHE_HOME/osrs-wiki-scraper/ogg_urls.txt`.
-- Resolved metadata: `$XDG_CACHE_HOME/osrs-wiki-scraper/metadata.json`.
+- Resolved metadata: `$XDG_CACHE_HOME/osrs-wiki-scraper/metadata.json` (schema version 5).
+- MusicBrainz outcomes: `$XDG_CACHE_HOME/osrs-wiki-scraper/musicbrainz.json` (persistent; no TTL).
 
 When `XDG_CACHE_HOME` is unset or empty, the base directory is `~/.cache`.
 
-Both caches have a **23 hours 30 minutes TTL** (84,600 seconds) based on their file modification times:
+The scrape and resolved-metadata caches have a **23 hours 30 minutes TTL** (84,600 seconds) based on their file modification times:
 
-- A fresh cache supplies the scrape list and metadata without wiki API requests.
-- Existing audio files are size-checked and skipped. Missing files use the cached direct URLs.
-- Metadata is accepted only when its saved title list and complete ordered record list exactly match the current scrape. Alias records are deduplicated for transfer.
+- A fresh cache supplies the scrape list and metadata without wiki API requests. A fresh metadata cache does **not** check for remote updates; TTL expiry or `--refresh` performs that check.
+- Metadata is accepted only when its schema version, saved title list, complete ordered records, new tag fields, and remote SHA-1 values validate. Older cache versions automatically miss and refresh. Alias records are deduplicated for transfer.
 - The scrape file starts with a versioned URL-count header. Missing headers, count mismatches, truncation, and invalid URLs cause a cache refresh.
 - After 23 hours 30 minutes, the next pipeline run refreshes the caches automatically. This matches the shortest interval between daily timer runs with the randomized delay.
-- `--refresh` refreshes both caches immediately. Newly added or changed wiki tracks can wait until the TTL expires or `--refresh` is used.
+- `--refresh` refreshes both TTL caches immediately. Newly added or changed wiki tracks and remote audio can wait until the TTL expires or `--refresh` is used. Unchanged SHA-1 values do not cause downloads, even if a URL changes.
+- The shared resolved-metadata cache cannot identify the version in a particular output directory. Each managed Ogg therefore carries its own `OSRS_WIKI_SOURCE_SHA1` comment for per-file update decisions.
 
-With the current 868 titles, a fresh uncached pipeline uses 1 scrape request, 18 metadata requests, and one request per missing audio file. A repeat within the TTL with every file present uses no wiki requests.
+With the current 868 titles, an uncached run uses one scrape request, batched File imageinfo requests, category/track-article batches, and variable per-album MusicBrainz lookups. Missing or changed audio adds one verified transfer per file. A repeat within the TTL with every file correctly tagged uses no wiki, MusicBrainz, or audio requests.
 
 Audio files are written to the required `OUTPUT_DIR` argument.
 
 ## Project modules
 
 - `scrape.py` retrieves and caches the Music page's OGG File links.
-- `audio_metadata.py` parses File titles, resolves imageinfo in batches of 50, consumes API continuation responses, batches redirect follow-ups across initial batches, and reads/writes complete metadata cache data.
-- `audio_downloader.py` paces every audio attempt, including bounded retries and HTTPS redirects, and writes files atomically. The CLI gives audio a session with transport retries disabled so these attempts remain paced.
-- `download.py` provides the downloader CLI and coordinates cache use, metadata resolution, and transfers.
+- `audio_metadata.py` parses File titles, resolves imageinfo with SHA-1 in batches of 50, consumes continuations and redirects, enriches track tags, and reads/writes complete versioned metadata cache data.
+- `track_metadata.py` discovers category articles, batch-fetches wikitext, parses balanced `Infobox Music` templates, cleans wiki markup, and rejects ambiguous File mappings.
+- `musicbrainz.py` performs conservative, paced release matching and persistently caches matched, missing, and ambiguous outcomes.
+- `musicbrainz_overrides.py` expands and validates compact album/release groups before automated matching.
+- `audio_downloader.py` paces every audio attempt, including bounded retries and HTTPS redirects, verifies original-byte size and SHA-1, and returns a raw `NAME.ogg.part` path. It does not tag or promote files. The CLI gives audio a session with transport retries disabled so these attempts remain paced.
+- `audio_tagger.py` reads, compares, writes, and verifies managed Vorbis comments. Local tagging of an existing file uses a same-directory temporary copy and atomic replacement.
+- `audio_updater.py` makes local download/update/tag/skip decisions and coordinates the distinct transfer, tagging, cleanup, and final-promotion steps.
+- `download.py` provides the downloader CLI and coordinates cache use, metadata resolution, update decisions, reporting, and transfers.
 - `cache.py` implements the 23 hours 30 minutes freshness checks and atomic cache writes.
-- `wiki_client.py` applies the project proxy to every API and audio request, with timeouts and configurable transport retries.
+- `http_client.py` applies the required project proxy to wiki, audio, MusicBrainz, and other runtime requests, with timeouts and configurable transport retries.
 - `main.py` runs the stages in order, forwards options, and stops when a stage returns an error.
 - `project_paths.py` calculates the shared XDG cache paths.
 
-## Output and subsequent runs
+## Output, migration, and subsequent runs
 
-- Each download starts as `NAME.ogg.part` inside `OUTPUT_DIR` and moves to `NAME.ogg` after its size matches the metadata.
-- Running the same command again skips existing files whose sizes match the active metadata.
-- For an existing file with a different size, inspect or move that file and run the same command again.
-- API errors, missing metadata, HTTP errors, and size mismatches produce a nonzero exit status.
+- **Tagging changes the local Ogg's size and SHA-1.** Never compare a tagged file's current hash or size directly with the wiki's original-file metadata. Update decisions use `OSRS_WIKI_SOURCE_SHA1` instead.
+- For a missing file or remote update, `audio_downloader.py` first writes original bytes to `NAME.ogg.part` and verifies their size and SHA-1. `audio_tagger.py` then applies and verifies tags on that temporary file as a separate step. Only after both succeed does `audio_updater.py` atomically promote it to `NAME.ogg`.
+- A managed file with the current source SHA-1 is skipped when its tags are current, without a rewrite or audio request. Metadata-only changes are tagged locally. A different source SHA-1 causes one verified download and atomic replacement.
+- A legacy untagged file is hashed before any tags are added. An exact match with the current remote SHA-1 is tagged locally with **zero audio requests**. A mismatch is reported as a conflict because it could be an older remote version or a local modification; the file is left untouched and the final status is nonzero.
+- Unmanaged, invalid, incomplete, or unsupported managed files are not silently overwritten. Download size/SHA-1 failures and atomic tagging failures preserve the original and clean up temporary files.
+- Correctly tagged files are not rewritten, so their mtime remains unchanged. A later run retries failed local tagging without re-downloading unchanged audio.
+- API errors, update conflicts, HTTP errors, hash/size mismatches, and tagging failures produce useful diagnostics and a nonzero final status where appropriate. Missing albums are left unset without per-article or per-file warnings, but their aggregate count remains in the metadata-gap summary. Missing artists and uncertain MusicBrainz matches are still reported.
+
+The summary distinguishes `downloaded`, `updated`, `locally tagged`, `skipped`, and `failed` files.
 
 ## Project files
 
@@ -144,12 +170,18 @@ Audio files are written to the required `OUTPUT_DIR` argument.
 | `main.py` | Scraper/downloader pipeline |
 | `scrape.py` | Music-page link retrieval and scrape caching |
 | `download.py` | Downloader CLI and orchestration |
-| `audio_metadata.py` | Imageinfo resolution and metadata caching |
-| `audio_downloader.py` | Request pacing and atomic audio transfers |
+| `audio_metadata.py` | Imageinfo/SHA-1 resolution, track enrichment, and metadata caching |
+| `track_metadata.py` | Category discovery and Infobox Music parsing |
+| `musicbrainz.py` | Conservative release matching and lookup caching |
+| `musicbrainz_overrides.py` | Validated manual per-song release assignments |
+| `musicbrainz_overrides.json` | Compact reviewed album/release groups, including multi-release songs |
+| `audio_downloader.py` | Request pacing and verified temporary transfers; no tagging or promotion |
+| `audio_tagger.py` | Verified Vorbis comments and atomic local tagging |
+| `audio_updater.py` | Update decisions plus transfer/tag/promotion coordination |
 | `cache.py` | Cache TTL and atomic writes |
 | `errors.py` | Shared download exception |
 | `project_paths.py` | Shared XDG cache-path calculation |
-| `wiki_client.py` | Shared proxied HTTP client |
+| `http_client.py` | Shared proxied HTTP client |
 | `tests/` | Mocked offline tests |
 
 ## Tests and syntax checks
@@ -158,10 +190,10 @@ After `run.sh` has prepared `.venv`:
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m py_compile main.py scrape.py download.py audio_metadata.py audio_downloader.py cache.py errors.py project_paths.py wiki_client.py
+.venv/bin/python -m py_compile main.py scrape.py download.py audio_metadata.py audio_downloader.py audio_tagger.py audio_updater.py track_metadata.py musicbrainz.py musicbrainz_overrides.py cache.py errors.py project_paths.py http_client.py
 ```
 
-The tests use mocked HTTP responses and temporary cache directories.
+The tests use mocked wiki/MusicBrainz responses, temporary cache directories, and embedded real Ogg Vorbis fixtures. They cover legacy migration, conflicts, atomic rollback, no-op mtimes, SHA-1 updates, metadata parsing, ambiguous mappings, and lookup caching without requiring live MusicBrainz access.
 
 ## Proxy credential
 
