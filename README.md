@@ -117,6 +117,7 @@ The scraper and downloader share `project_paths.py` to locate these files:
 - Scrape list: `$XDG_CACHE_HOME/osrs-wiki-scraper/ogg_urls.txt`.
 - Resolved metadata: `$XDG_CACHE_HOME/osrs-wiki-scraper/metadata.json` (schema version 6).
 - MusicBrainz outcomes and positions: `$XDG_CACHE_HOME/osrs-wiki-scraper/musicbrainz.json` (schema version 6; persistent, no TTL).
+- Per-output manifests: `$XDG_CACHE_HOME/osrs-wiki-scraper/output-manifests/<SHA-256-of-resolved-output-path>.json` (schema version 2; persistent, no TTL). Each manifest records its output root to prevent cross-library use.
 
 When `XDG_CACHE_HOME` is unset or empty, the base directory is `~/.cache`.
 
@@ -131,7 +132,7 @@ The scrape and resolved-metadata caches have a **23 hours 30 minutes TTL** (84,6
 
 With the current 868 titles, an uncached run uses one scrape request, batched File imageinfo requests, category/track-article batches, and variable per-album MusicBrainz lookups. Missing or changed audio adds one verified transfer per file. A repeat within the TTL with every file correctly tagged uses no wiki, MusicBrainz, or audio requests.
 
-Audio files are written below the required `OUTPUT_DIR` argument in one sanitized directory per effective album. Explicit album spelling is preserved in tags. Tracks without an explicit album go in `RuneScape- Uncategorized` while their `ALBUM` tag remains unset. The output root also contains `All OSRS Music.m3u8` and the atomic `.osrs-wiki-manifest.json` manifest.
+Audio files are written below the required `OUTPUT_DIR` argument in one sanitized directory per effective album. Explicit album spelling is preserved in tags. Tracks without an explicit album go in `RuneScape- Uncategorized` while their `ALBUM` tag remains unset. The output root also contains `All OSRS Music.m3u8`. The atomic output manifest is stored separately in the cache, not in the audio library.
 
 ## Project modules
 
@@ -159,7 +160,7 @@ Audio files are written below the required `OUTPUT_DIR` argument in one sanitize
 - Multi-album sources become independent real files with one `ALBUM`, release ID, and position per copy. All copies share at most one verified download. Staging, backup, promotion, verification, and rollback protect existing destinations.
 - Unmanaged, invalid, incomplete, or unsupported managed files are not silently overwritten. Download size/SHA-1 failures and tagging/promotion failures preserve originals and clean up temporary files.
 - Correctly tagged files are not rewritten, so their mtime remains unchanged. A later run retries failed local work without re-downloading unchanged audio.
-- After all audio succeeds, only unchanged, content-hash-matching destinations recorded in the previous manifest are eligible for stale cleanup. The manifest and UTF-8 relative-path playlist are written atomically. `All OSRS Music.m3u8` contains one primary path per distinct source, sorted by case-insensitive Unicode final `TITLE`, then original title and filename; multi-album sources use their first wiki album path.
+- After all audio succeeds, only unchanged, content-hash-matching destinations recorded in the previous manifest are eligible for stale cleanup. The cache manifest and UTF-8 relative-path playlist are written atomically. A legacy `.osrs-wiki-manifest.json` in the output root is read for one final cleanup pass and removed only after the version 2 cache manifest is safely written. `All OSRS Music.m3u8` contains one primary path per distinct source, sorted by case-insensitive Unicode final `TITLE`, then original title and filename; multi-album sources use their first wiki album path.
 - API errors, update conflicts, HTTP errors, hash/size mismatches, and tagging failures produce useful diagnostics and a nonzero final status where appropriate. Missing albums remain visibly unresolved in reports/metadata and in the aggregate gap summary. Missing artists, uncertain releases, and omitted positions are reported.
 
 The summary distinguishes `downloaded`, `updated`, `locally tagged`, `locally copied`, `migrated`, `skipped`, and `failed` destinations. With the current 868 sources, the expected layout is 11 album directories, 870 real audio files, and 868 playlist entries.

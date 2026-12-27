@@ -23,7 +23,7 @@ from audio_tagger import (
     build_comments,
     inspect_tags,
 )
-from audio_updater import update_album_files
+from audio_updater import update_album_files, update_audio_file
 from errors import DownloadError
 from output_layout import plan_output_layout
 
@@ -273,10 +273,34 @@ class AlbumUpdaterTests(unittest.TestCase):
         self.session.get.assert_not_called()
 
         malicious_source = replace(self.audio, filename="../outside.ogg")
-        with self.assertRaisesRegex(DownloadError, "Unsafe output destination"):
+        with self.assertRaisesRegex(DownloadError, "Unsafe audio filename"):
             update_album_files(
                 self.session, malicious_source, self.destinations, self.root
             )
+        self.session.get.assert_not_called()
+
+    def test_downloader_rejects_malicious_per_destination_filename(self):
+        malicious_audio = replace(
+            self.destinations[0][0], filename="../outside.ogg"
+        )
+        with self.assertRaisesRegex(DownloadError, "Unsafe audio filename"):
+            update_album_files(
+                self.session,
+                self.audio,
+                ((malicious_audio, Path("Album/Track.ogg")),),
+                self.root,
+            )
+
+        outside = self.root / "outside.ogg"
+        outside.write_bytes(b"preserve")
+        with self.assertRaisesRegex(DownloadError, "Unsafe audio filename"):
+            update_audio_file(
+                self.session,
+                malicious_audio,
+                self.root,
+                destination=Path("Album/Track.ogg"),
+            )
+        self.assertEqual(outside.read_bytes(), b"preserve")
         self.session.get.assert_not_called()
 
     def test_legacy_conflict_is_not_bypassed_by_download(self):

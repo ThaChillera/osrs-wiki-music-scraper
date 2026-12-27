@@ -4,7 +4,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from audio_downloader import download_to_temporary
 from audio_tagger import (
@@ -175,8 +175,30 @@ def _promote_temporary(temporary, destination):
         ) from exc
 
 
+def _validate_audio_filename(audio):
+    """Validate the basename also used for temporary downloads."""
+    filename = audio.filename
+    if not isinstance(filename, str):
+        raise DownloadError(f"Unsafe audio filename: {filename!r}")
+    relative = Path(filename)
+    if (
+        not filename
+        or relative.is_absolute()
+        or len(relative.parts) != 1
+        or relative.name != filename
+        or "\\" in filename
+        or "\x00" in filename
+        or any(ord(character) < 32 for character in filename)
+        or filename.endswith((" ", "."))
+        or PureWindowsPath(filename).drive
+        or PurePosixPath(filename).suffix.lower() != ".ogg"
+    ):
+        raise DownloadError(f"Unsafe audio filename: {filename!r}")
+
+
 def _output_destination(output_dir, destination, audio):
     """Return a confined destination, rejecting traversal and escaping symlinks."""
+    _validate_audio_filename(audio)
     root = Path(output_dir).resolve()
     relative = Path(audio.filename if destination is None else destination)
     windows = PureWindowsPath(relative)

@@ -8,6 +8,7 @@ from project_paths import (
     get_metadata_cache_path,
     get_musicbrainz_cache_path,
     get_ogg_urls_path,
+    get_output_manifest_path,
 )
 
 
@@ -26,6 +27,19 @@ class ProjectPathTests(unittest.TestCase):
             self.assertEqual(
                 get_musicbrainz_cache_path(), expected_dir / "musicbrainz.json"
             )
+
+    def test_output_manifest_is_cached_per_resolved_output_directory(self):
+        cache_home = Path.cwd() / "xdg-cache"
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_home)}):
+            first = get_output_manifest_path("output")
+            same = get_output_manifest_path(Path.cwd() / "output")
+            other = get_output_manifest_path("other")
+
+        self.assertEqual(first, same)
+        self.assertNotEqual(first, other)
+        self.assertEqual(first.parent, cache_home / "osrs-wiki-scraper" / "output-manifests")
+        self.assertEqual(first.suffix, ".json")
+        self.assertEqual(len(first.stem), 64)
 
     def test_uses_home_cache_when_xdg_cache_home_is_unset(self):
         home = Path.cwd()

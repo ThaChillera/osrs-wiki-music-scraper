@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from mutagen.oggvorbis import OggVorbis
 
@@ -15,7 +16,8 @@ from audio_metadata import AudioFile
 from audio_tagger import atomic_tag_file, build_comments, inspect_tags
 from errors import DownloadError
 from output_layout import (
-    MANIFEST_FILENAME,
+    LEGACY_MANIFEST_FILENAME,
+    MANIFEST_VERSION,
     PLAYLIST_FILENAME,
     UNCATEGORIZED_ALBUM,
     cleanup_stale_destinations,
@@ -57,6 +59,14 @@ def audio(
 
 
 class OutputLayoutTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch(
+            "output_layout.get_output_manifest_path",
+            side_effect=lambda output_dir: Path(output_dir) / ".cache" / "manifest.json",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sanitized_paths_preserve_explicit_album_and_unresolved_state(self):
         explicit = audio(albums=("RuneScape: A/B",))
         unresolved = audio("Other.ogg")
@@ -80,8 +90,10 @@ class OutputLayoutTests(unittest.TestCase):
             plan_output_layout(
                 [audio("One.ogg", albums=("A:B",)), audio("Two.ogg", albums=("A/B",))]
             )
-        with self.assertRaisesRegex(DownloadError, "Unsafe output audio filename"):
-            plan_output_layout([audio("../Track.ogg")])
+        for filename in ("../Track.ogg", ".ogg", "..ogg"):
+            with self.subTest(filename=filename):
+                with self.assertRaisesRegex(DownloadError, "Unsafe output audio filename"):
+                    plan_output_layout([audio(filename)])
         with self.assertRaisesRegex(DownloadError, "Output path collision"):
             plan_output_layout(
                 [
@@ -143,6 +155,42 @@ class OutputLayoutTests(unittest.TestCase):
         )
         self.assertNotIn("Second Wiki Album/Multi.ogg", lines)
 
+    def test_legacy_root_manifest_migrates_to_cache_after_cleanup(self):
+        bytes_ = base64.b64decode(_OGG_VORBIS_BASE64)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old_layout = plan_output_layout([audio(albums=("Old Album",))])
+            new_layout = plan_output_layout([audio(albums=("New Album",))])
+            for layout in (old_layout, new_layout):
+                destination = layout.destinations[0]
+                path = root / destination.relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(bytes_)
+                atomic_tag_file(
+                    path,
+                    build_comments(source_sha1=destination.audio.remote_sha1),
+                )
+
+            write_manifest(root, old_layout)
+            cache_path = root / ".cache" / "manifest.json"
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            payload["version"] = 1
+            payload.pop("output_root")
+            legacy_path = root / LEGACY_MANIFEST_FILENAME
+            legacy_path.write_text(json.dumps(payload), encoding="utf-8")
+            cache_path.unlink()
+
+            self.assertEqual(cleanup_stale_destinations(root, new_layout), 1)
+            self.assertFalse((root / old_layout.destinations[0].relative_path).exists())
+            write_manifest(root, new_layout)
+
+            self.assertFalse(legacy_path.exists())
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(cached["version"], MANIFEST_VERSION)
+            self.assertEqual(cached["output_root"], str(root.resolve()))
+            self.assertEqual(len(cached["files"]), 1)
+            self.assertTrue((root / new_layout.destinations[0].relative_path).exists())
+
     def test_manifest_cleanup_removes_only_unchanged_managed_destinations(self):
         bytes_ = base64.b64decode(_OGG_VORBIS_BASE64)
         with tempfile.TemporaryDirectory() as directory:
@@ -179,7 +227,8 @@ class OutputLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(DownloadError, "Preserved changed"):
                 cleanup_stale_destinations(root, new_layout)
             self.assertTrue(path.exists())
-            self.assertTrue((root / MANIFEST_FILENAME).exists())
+            self.assertTrue((root / ".cache" / "manifest.json").exists())
+            self.assertFalse((root / LEGACY_MANIFEST_FILENAME).exists())
 
     def test_manifest_cleanup_preserves_unmanaged_file_with_matching_bytes(self):
         bytes_ = base64.b64decode(_OGG_VORBIS_BASE64)
@@ -198,8 +247,30 @@ class OutputLayoutTests(unittest.TestCase):
 
             self.assertEqual(path.read_bytes(), bytes_)
 
+    def test_case_only_rename_never_deletes_the_live_file(self):
+        bytes_ = base64.b64decode(_OGG_VORBIS_BASE64)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old_layout = plan_output_layout(
+                [audio("Track.ogg", albums=("Album",))]
+            )
+            destination = old_layout.destinations[0]
+            path = root / destination.relative_path
+            path.parent.mkdir(parents=True)
+            path.write_bytes(bytes_)
+            atomic_tag_file(
+                path, build_comments(source_sha1=destination.audio.remote_sha1)
+            )
+            write_manifest(root, old_layout)
+            new_layout = plan_output_layout(
+                [audio("track.ogg", albums=("Album",))]
+            )
+
+            self.assertEqual(cleanup_stale_destinations(root, new_layout), 0)
+            self.assertTrue(path.exists())
+
     def test_root_artifact_names_are_reserved_before_output_mutation(self):
-        for album in (PLAYLIST_FILENAME, MANIFEST_FILENAME):
+        for album in (PLAYLIST_FILENAME, LEGACY_MANIFEST_FILENAME):
             with self.subTest(album=album):
                 with self.assertRaisesRegex(DownloadError, "root output artifact"):
                     plan_output_layout([audio(albums=(album,))])
@@ -218,9 +289,14 @@ class OutputLayoutTests(unittest.TestCase):
             destination.parent.mkdir(parents=True)
             destination.write_bytes(b"test audio")
             write_manifest(root, layout)
-            manifest_path = root / MANIFEST_FILENAME
+            manifest_path = root / ".cache" / "manifest.json"
             original = json.loads(manifest_path.read_text(encoding="utf-8"))
-            for malicious in ("Album/..\\..\\outside.ogg", "C:/outside.ogg"):
+            for malicious in (
+                "Album/..\\..\\outside.ogg",
+                "C:/outside.ogg",
+                "Album/./Track.ogg",
+                "Album//Track.ogg",
+            ):
                 with self.subTest(path=malicious):
                     payload = dict(original)
                     payload["files"] = [dict(original["files"][0])]

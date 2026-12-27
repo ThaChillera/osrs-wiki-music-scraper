@@ -10,11 +10,13 @@ from audio_metadata import AudioFile
 from audio_tagger import inspect_tags, sha1_file
 from cache import atomic_write_json, atomic_write_text
 from errors import DownloadError
+from project_paths import get_output_manifest_path
 
 UNCATEGORIZED_ALBUM = "RuneScape: Uncategorized"
 PLAYLIST_FILENAME = "All OSRS Music.m3u8"
-MANIFEST_FILENAME = ".osrs-wiki-manifest.json"
-MANIFEST_VERSION = 1
+LEGACY_MANIFEST_FILENAME = ".osrs-wiki-manifest.json"
+MANIFEST_VERSION = 2
+LEGACY_MANIFEST_VERSION = 1
 MAX_ALBUM_DIRECTORY_BYTES = 120
 _UNSAFE_ALBUM_CHARACTERS = frozenset('<>:"/\\|?*')
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -27,6 +29,11 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         *(f"LPT{number}" for number in range(1, 10)),
     }
 )
+
+
+def _path_key(value):
+    """Return a canonical case-insensitive key for cross-platform comparisons."""
+    return unicodedata.normalize("NFC", value).casefold()
 
 
 @dataclass(frozen=True)
@@ -125,7 +132,7 @@ def sanitize_album_directory(album):
 def _validate_filename(filename):
     if (
         not isinstance(filename, str)
-        or not filename.lower().endswith(".ogg")
+        or PurePosixPath(filename).suffix.lower() != ".ogg"
         or filename in {"", ".", ".."}
         or "/" in filename
         or "\\" in filename
@@ -189,7 +196,7 @@ def plan_output_layout(audio_files):
         destinations = []
 
         for index, effective_album in enumerate(effective_albums):
-            reserved_names = {PLAYLIST_FILENAME.casefold(), MANIFEST_FILENAME.casefold()}
+            reserved_names = {PLAYLIST_FILENAME.casefold(), LEGACY_MANIFEST_FILENAME.casefold()}
             if effective_album.strip().casefold() in reserved_names:
                 raise DownloadError(
                     f"Album name conflicts with a root output artifact: {effective_album!r}"
@@ -199,7 +206,7 @@ def plan_output_layout(audio_files):
                 raise DownloadError(
                     f"Album directory conflicts with a root output artifact: {directory!r}"
                 )
-            directory_key = directory.casefold()
+            directory_key = _path_key(directory)
             previous_album = directory_identities.setdefault(directory_key, effective_album)
             if previous_album != effective_album:
                 raise DownloadError(
@@ -208,7 +215,7 @@ def plan_output_layout(audio_files):
                 )
             album_names[effective_album] = directory
             relative_path = Path(directory) / audio.filename
-            path_key = relative_path.as_posix().casefold()
+            path_key = _path_key(relative_path.as_posix())
             previous_path = path_identities.setdefault(path_key, audio.filename)
             if previous_path != audio.filename or any(
                 destination.relative_path == relative_path
@@ -263,32 +270,66 @@ def _manifest_entry(output_dir, destination):
     }
 
 
-def write_manifest(output_dir, layout):
-    """Atomically record content hashes for every managed album destination."""
+def _manifest_locations(output_dir, manifest_path=None):
+    output_dir = Path(output_dir)
+    cache_path = (
+        get_output_manifest_path(output_dir)
+        if manifest_path is None
+        else Path(manifest_path)
+    )
+    return cache_path, output_dir / LEGACY_MANIFEST_FILENAME
+
+
+def write_manifest(output_dir, layout, manifest_path=None):
+    """Atomically cache content hashes and remove any legacy root manifest."""
     output_dir = Path(output_dir)
     entries = [
         _manifest_entry(output_dir, destination)
         for destination in layout.destinations
     ]
+    cache_path, legacy_path = _manifest_locations(output_dir, manifest_path)
     atomic_write_json(
-        output_dir / MANIFEST_FILENAME,
-        {"version": MANIFEST_VERSION, "files": entries},
+        cache_path,
+        {
+            "version": MANIFEST_VERSION,
+            "output_root": str(output_dir.resolve()),
+            "files": entries,
+        },
     )
+    if legacy_path.exists():
+        try:
+            legacy_path.unlink()
+        except OSError as exc:
+            raise DownloadError(
+                f"Cache manifest was written to {cache_path}, but the legacy "
+                f"root manifest {legacy_path} could not be removed."
+            ) from exc
     return len(entries)
 
 
-def _read_manifest(output_dir):
-    path = output_dir / MANIFEST_FILENAME
+def _read_manifest(output_dir, manifest_path=None):
+    output_dir = Path(output_dir)
+    cache_path, legacy_path = _manifest_locations(output_dir, manifest_path)
+    path = cache_path
+    legacy = False
+    if not path.exists() and legacy_path.exists():
+        path = legacy_path
+        legacy = True
     if not path.exists():
         return []
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as exc:
         raise DownloadError(f"Could not read output manifest {path}: {exc}") from exc
+    expected_version = LEGACY_MANIFEST_VERSION if legacy else MANIFEST_VERSION
     if (
         not isinstance(payload, dict)
-        or payload.get("version") != MANIFEST_VERSION
+        or payload.get("version") != expected_version
         or not isinstance(payload.get("files"), list)
+        or (
+            not legacy
+            and payload.get("output_root") != str(output_dir.resolve())
+        )
     ):
         raise DownloadError(f"Unsupported or malformed output manifest: {path}")
     entries = []
@@ -305,6 +346,13 @@ def _read_manifest(output_dir):
         raw_path = values["path"]
         relative = PurePosixPath(raw_path)
         windows = PureWindowsPath(raw_path)
+        path_key = _path_key(raw_path)
+        try:
+            _validate_filename(relative.name)
+        except DownloadError as exc:
+            raise DownloadError(
+                f"Unsafe output manifest entry in {path}: {raw_path!r}"
+            ) from exc
         if (
             relative.is_absolute()
             or windows.is_absolute()
@@ -314,30 +362,37 @@ def _read_manifest(output_dir):
             or ".." in relative.parts
             or "." in relative.parts
             or len(relative.parts) < 2
-            or relative.suffix.lower() != ".ogg"
-            or values["path"] in seen_paths
+            or raw_path != relative.as_posix()
+            or path_key in seen_paths
             or not re.fullmatch(r"[0-9a-f]{40}", values["source_sha1"])
             or not re.fullmatch(r"[0-9a-f]{40}", values["content_sha1"])
         ):
-            raise DownloadError(f"Unsafe output manifest entry in {path}: {values['path']!r}")
-        seen_paths.add(values["path"])
+            raise DownloadError(
+                f"Unsafe output manifest entry in {path}: {raw_path!r}"
+            )
+        seen_paths.add(path_key)
         entries.append(values)
     return entries
 
 
-def cleanup_stale_destinations(output_dir, layout):
+def cleanup_stale_destinations(output_dir, layout, manifest_path=None):
     """Remove only unchanged files recorded by the previous atomic manifest."""
     output_dir = Path(output_dir)
     root = output_dir.resolve()
-    previous = _read_manifest(output_dir)
+    previous = _read_manifest(output_dir, manifest_path)
     desired = {
-        destination.relative_path.as_posix() for destination in layout.destinations
+        _path_key(destination.relative_path.as_posix())
+        for destination in layout.destinations
+    }
+    desired_resolved = {
+        _path_key((root / destination.relative_path).resolve().as_posix())
+        for destination in layout.destinations
     }
     preserved = []
     removed = 0
     for entry in previous:
         relative_value = entry["path"]
-        if relative_value in desired:
+        if _path_key(relative_value) in desired:
             continue
         path = root.joinpath(*PurePosixPath(relative_value).parts).resolve()
         try:
@@ -346,6 +401,8 @@ def cleanup_stale_destinations(output_dir, layout):
             raise DownloadError(
                 f"Manifest path escapes the output root: {relative_value!r}"
             ) from exc
+        if _path_key(path.as_posix()) in desired_resolved:
+            continue
         if not path.exists():
             continue
         try:

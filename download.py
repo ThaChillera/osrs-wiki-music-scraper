@@ -22,13 +22,13 @@ from cache import CACHE_TTL_DESCRIPTION
 from errors import DownloadError
 from http_client import HttpClientError, create_session
 from output_layout import (
-    MANIFEST_FILENAME,
     PLAYLIST_FILENAME,
     cleanup_stale_destinations,
     plan_output_layout,
     write_manifest,
     write_playlist,
 )
+from project_paths import get_output_manifest_path
 
 
 @dataclass
@@ -219,11 +219,12 @@ def download_all(
     removed = cleanup_stale_destinations(output_dir, layout)
     playlist_count = write_playlist(output_dir, layout)
     manifest_count = write_manifest(output_dir, layout)
+    manifest_path = get_output_manifest_path(output_dir)
     print(
         f"Output layout: {len(layout.album_directories)} album directories, "
         f"{manifest_count} managed audio files, {playlist_count} playlist entries, "
         f"{removed} stale managed files removed. Wrote {PLAYLIST_FILENAME!r} and "
-        f"{MANIFEST_FILENAME!r}."
+        f"cache manifest {str(manifest_path)!r}."
     )
     return summary
 
