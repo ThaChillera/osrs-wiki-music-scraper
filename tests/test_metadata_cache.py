@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from audio_metadata import (
@@ -35,6 +36,15 @@ class MetadataCacheTests(unittest.TestCase):
             path = Path(directory) / "metadata.json"
             save_metadata_cache([self.record], self.titles, path)
             self.assertEqual(load_metadata_cache(self.titles, path), [self.record])
+
+    def test_position_fields_round_trip(self):
+        record = replace(
+            self.record, track_numbers=("A1",), disc_numbers=("2",)
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "metadata.json"
+            save_metadata_cache([record], self.titles, path)
+            self.assertEqual(load_metadata_cache(self.titles, path), [record])
 
     def test_cache_expires_after_twenty_three_hours_and_thirty_minutes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -103,7 +113,7 @@ class MetadataCacheTests(unittest.TestCase):
             path = Path(directory) / "metadata.json"
             save_metadata_cache([self.record], self.titles, path)
             payload = json.loads(path.read_text(encoding="utf-8"))
-            payload["version"] = 4
+            payload["version"] = 5
             path.write_text(json.dumps(payload), encoding="utf-8")
 
             self.assertIsNone(load_metadata_cache(self.titles, path))
@@ -116,6 +126,8 @@ class MetadataCacheTests(unittest.TestCase):
             "albums": "Example Album",
             "musicbrainz_albumid": "not-a-release-uuid",
             "musicbrainz_albumids": "not-a-list",
+            "track_numbers": ("1", "2"),
+            "disc_numbers": ("0",),
             "remote_sha1": "not-a-sha1",
         }
         for field, value in invalid_values.items():
@@ -127,6 +139,30 @@ class MetadataCacheTests(unittest.TestCase):
                     payload["files"][0][field] = value
                     path.write_text(json.dumps(payload), encoding="utf-8")
 
+                    self.assertIsNone(load_metadata_cache(self.titles, path))
+
+    def test_release_ids_must_align_with_album_count(self):
+        release_id = self.record.musicbrainz_albumid
+        invalid_records = (
+            replace(
+                self.record,
+                album="Album One; Album Two",
+                albums=("Album One", "Album Two"),
+                musicbrainz_albumids=(release_id,),
+            ),
+            replace(
+                self.record,
+                album="",
+                albums=(),
+                musicbrainz_albumid="",
+                musicbrainz_albumids=(release_id,),
+            ),
+        )
+        for record in invalid_records:
+            with self.subTest(albums=record.albums):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "metadata.json"
+                    save_metadata_cache([record], self.titles, path)
                     self.assertIsNone(load_metadata_cache(self.titles, path))
 
     def test_malformed_cache_is_a_miss(self):

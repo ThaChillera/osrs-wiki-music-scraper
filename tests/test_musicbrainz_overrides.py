@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 from audio_metadata import AudioFile, enrich_audio_files
 from errors import DownloadError
+from musicbrainz import ReleaseMatch, TrackPosition
 from musicbrainz_overrides import SongOverride, load_overrides
 from track_metadata import TrackLookup, TrackMetadata
 
@@ -39,6 +40,18 @@ def track_metadata():
         artist="Ian Taylor",
         album="; ".join(ALBUMS),
         albums=ALBUMS,
+    )
+
+
+def position(number, disc=None):
+    return TrackPosition(
+        source_key="Dogs_of_War.ogg",
+        medium_position=disc or 1,
+        track_position=1,
+        track_number=number,
+        track_id="11111111-1111-4111-8111-111111111111",
+        recording_id="22222222-2222-4222-8222-222222222222",
+        disc_number=disc,
     )
 
 
@@ -158,6 +171,72 @@ class OverrideEnrichmentTests(unittest.TestCase):
 
         self.assertEqual(records[0].musicbrainz_albumid, OSC_ID)
         self.assertEqual(records[0].musicbrainz_albumids, (OSC_ID, COMBAT_ID))
+
+    def test_manual_lookup_adds_positions_in_wiki_album_order(self):
+        override = SongOverride(
+            albums=ALBUMS,
+            release_ids=(OSC_ID, COMBAT_ID),
+        )
+        resolver = MagicMock()
+
+        def lookup(release_id, identities):
+            self.assertEqual(
+                [item.source_key for item in identities], ["Dogs_of_War.ogg"]
+            )
+            if release_id == OSC_ID:
+                return ReleaseMatch(
+                    status="matched",
+                    release_id=release_id,
+                    positions=(position("4"),),
+                )
+            return ReleaseMatch(
+                status="matched",
+                release_id=release_id,
+                positions=(position("9", 2),),
+            )
+
+        resolver.lookup_release.side_effect = lookup
+        lookup_metadata = TrackLookup(
+            entries={"File:Dogs of War.ogg": track_metadata()}
+        )
+        records, warnings = enrich_audio_files(
+            MagicMock(),
+            [audio_record()],
+            musicbrainz_resolver=resolver,
+            track_lookup=lookup_metadata,
+            overrides={"Dogs_of_War.ogg": override},
+        )
+
+        resolver.resolve.assert_not_called()
+        self.assertEqual(resolver.lookup_release.call_count, 2)
+        self.assertEqual(records[0].track_numbers, ("4", "9"))
+        self.assertEqual(records[0].disc_numbers, ("", "2"))
+        self.assertEqual(warnings, [])
+
+    def test_manual_lookup_failure_retains_reviewed_id_but_not_a_number(self):
+        override = SongOverride(albums=ALBUMS, release_ids=(OSC_ID, COMBAT_ID))
+        resolver = MagicMock()
+        resolver.lookup_release.return_value = ReleaseMatch(
+            status="error", detail="detail unavailable"
+        )
+        lookup_metadata = TrackLookup(
+            entries={"File:Dogs of War.ogg": track_metadata()}
+        )
+
+        records, warnings = enrich_audio_files(
+            MagicMock(),
+            [audio_record()],
+            musicbrainz_resolver=resolver,
+            track_lookup=lookup_metadata,
+            overrides={"Dogs_of_War.ogg": override},
+        )
+
+        self.assertEqual(records[0].musicbrainz_albumids, (OSC_ID, COMBAT_ID))
+        self.assertEqual(records[0].track_numbers, ("", ""))
+        self.assertEqual(records[0].disc_numbers, ("", ""))
+        self.assertEqual(
+            sum("TRACKNUMBER left unset" in item for item in warnings), 2
+        )
 
     def test_stale_override_albums_are_rejected(self):
         filename = "Dogs_of_War.ogg"

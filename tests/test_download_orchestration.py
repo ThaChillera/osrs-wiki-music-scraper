@@ -31,18 +31,29 @@ class DownloadOrchestrationTests(unittest.TestCase):
             remote_sha1="a" * 40,
         )
 
+    def output_patches(self, update):
+        return (
+            patch("download.update_album_files", update),
+            patch("download.cleanup_stale_destinations", return_value=0),
+            patch("download.write_playlist", return_value=1),
+            patch("download.write_manifest", return_value=1),
+        )
+
     def test_fresh_metadata_cache_avoids_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
+            update = MagicMock(return_value=("skipped",))
+            patches = self.output_patches(update)
             with (
                 patch("download.read_file_titles", return_value=self.titles),
                 patch("download.load_metadata_cache", return_value=[self.record]),
                 patch("download.resolve_audio_files") as resolve,
                 patch("download.enrich_audio_files") as enrich,
                 patch("download.save_metadata_cache") as save,
-                patch(
-                    "download.update_audio_file", return_value="skipped"
-                ) as update,
                 patch("download.RequestPacer") as pacer_class,
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
             ):
                 result = download.download_all(MagicMock(), directory)
 
@@ -58,6 +69,8 @@ class DownloadOrchestrationTests(unittest.TestCase):
     def test_alias_records_are_deduplicated_for_transfer(self):
         alias = replace(self.record, source_title="File:Alias.ogg")
         with tempfile.TemporaryDirectory() as directory:
+            update = MagicMock(return_value=("skipped",))
+            patches = self.output_patches(update)
             with (
                 patch(
                     "download.read_file_titles",
@@ -67,10 +80,11 @@ class DownloadOrchestrationTests(unittest.TestCase):
                     "download.load_metadata_cache",
                     return_value=[self.record, alias],
                 ),
-                patch(
-                    "download.update_audio_file", return_value="skipped"
-                ) as update,
                 patch("download.RequestPacer"),
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
             ):
                 result = download.download_all(MagicMock(), directory)
 
@@ -79,6 +93,7 @@ class DownloadOrchestrationTests(unittest.TestCase):
 
     def test_cache_miss_resolves_enriches_and_saves_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
+            patches = self.output_patches(MagicMock(return_value=("skipped",)))
             with (
                 patch("download.read_file_titles", return_value=self.titles),
                 patch("download.load_metadata_cache", return_value=None),
@@ -89,8 +104,11 @@ class DownloadOrchestrationTests(unittest.TestCase):
                     "download.enrich_audio_files", return_value=([self.record], [])
                 ) as enrich,
                 patch("download.save_metadata_cache") as save,
-                patch("download.update_audio_file", return_value="skipped"),
                 patch("download.RequestPacer"),
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
             ):
                 download.download_all(MagicMock(), directory)
 
@@ -100,6 +118,7 @@ class DownloadOrchestrationTests(unittest.TestCase):
 
     def test_refresh_bypasses_metadata_cache(self):
         with tempfile.TemporaryDirectory() as directory:
+            patches = self.output_patches(MagicMock(return_value=("skipped",)))
             with (
                 patch("download.read_file_titles", return_value=self.titles),
                 patch("download.load_metadata_cache") as load,
@@ -110,27 +129,36 @@ class DownloadOrchestrationTests(unittest.TestCase):
                     "download.enrich_audio_files", return_value=([self.record], [])
                 ),
                 patch("download.save_metadata_cache"),
-                patch("download.update_audio_file", return_value="skipped"),
                 patch("download.RequestPacer"),
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
             ):
                 download.download_all(MagicMock(), directory, refresh=True)
 
         load.assert_not_called()
 
-    def test_update_failure_produces_nonzero_error(self):
+    def test_update_failure_produces_nonzero_error_and_skips_finalizers(self):
         with tempfile.TemporaryDirectory() as directory:
             with (
                 patch("download.read_file_titles", return_value=self.titles),
                 patch("download.load_metadata_cache", return_value=[self.record]),
+                patch("download.RequestPacer"),
                 patch(
-                    "download.update_audio_file",
+                    "download.update_album_files",
                     side_effect=DownloadError("legacy conflict"),
                 ),
-                patch("download.RequestPacer"),
-                patch("sys.stderr", new=io.StringIO()),
+                patch("download.cleanup_stale_destinations") as cleanup,
+                patch("download.write_playlist") as playlist,
+                patch("download.write_manifest") as manifest,
             ):
                 with self.assertRaisesRegex(DownloadError, "1 file update"):
                     download.download_all(MagicMock(), directory)
+
+            cleanup.assert_not_called()
+            playlist.assert_not_called()
+            manifest.assert_not_called()
 
 
 if __name__ == "__main__":

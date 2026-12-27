@@ -15,9 +15,16 @@ from errors import DownloadError
 
 MANAGED_COMMENT = "OSRS_WIKI_MANAGED"
 MANAGED_VERSION_COMMENT = "OSRS_WIKI_MANAGED_VERSION"
-MANAGED_FORMAT_VERSION = "1"
+MANAGED_FORMAT_VERSION = "2"
 SOURCE_SHA1_COMMENT = "OSRS_WIKI_SOURCE_SHA1"
-STANDARD_COMMENT_KEYS = ("TITLE", "ARTIST", "ALBUM", "MUSICBRAINZ_ALBUMID")
+STANDARD_COMMENT_KEYS = (
+    "TITLE",
+    "ARTIST",
+    "ALBUM",
+    "MUSICBRAINZ_ALBUMID",
+    "TRACKNUMBER",
+    "DISCNUMBER",
+)
 
 MANAGED_COMMENT_KEYS = STANDARD_COMMENT_KEYS + (
     MANAGED_COMMENT,
@@ -113,6 +120,8 @@ def build_comments(
     album="",
     musicbrainz_albumid="",
     source_sha1="",
+    track_number="",
+    disc_number="",
 ) -> dict:
     """Build managed comments without inventing missing metadata values."""
     comments = {
@@ -123,6 +132,8 @@ def build_comments(
         ("TITLE", title),
         ("ARTIST", artist),
         ("ALBUM", album),
+        ("TRACKNUMBER", track_number),
+        ("DISCNUMBER", disc_number),
         (SOURCE_SHA1_COMMENT, source_sha1),
     ):
         if value:

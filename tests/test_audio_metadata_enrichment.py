@@ -3,10 +3,24 @@ from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 from audio_metadata import AudioFile, enrich_audio_files
-from musicbrainz import ReleaseMatch
+from musicbrainz import ReleaseMatch, TrackPosition
 from track_metadata import TrackLookup, TrackMetadata
 
 RELEASE_ID = "9b740e16-e7cc-44f0-bd8c-f87dd744641b"
+TRACK_ID = "11111111-1111-4111-8111-111111111111"
+RECORDING_ID = "22222222-2222-4222-8222-222222222222"
+
+
+def position(source_key, number, disc=None):
+    return TrackPosition(
+        source_key=source_key,
+        medium_position=disc or 1,
+        track_position=1,
+        track_number=number,
+        track_id=TRACK_ID,
+        recording_id=RECORDING_ID,
+        disc_number=disc,
+    )
 
 
 def audio(filename="Track.ogg", source=None, page=None):
@@ -152,6 +166,56 @@ class EnrichAudioFilesTests(unittest.TestCase):
 
         self.assertEqual(records[0].musicbrainz_albumid, "")
         self.assertTrue(any("two releases remain plausible" in item for item in warnings))
+
+    def test_unique_positions_are_mapped_by_source_key(self):
+        lookup = TrackLookup(
+            entries={
+                "File:One.ogg": track(file="File:One.ogg", title="One"),
+                "File:Two.ogg": track(file="File:Two.ogg", title="Two"),
+            }
+        )
+        resolver = MagicMock()
+        resolver.resolve.return_value = ReleaseMatch(
+            status="matched",
+            release_id=RELEASE_ID,
+            positions=(position("Two.ogg", "8", 2), position("One.ogg", "3")),
+        )
+
+        records, warnings = self.resolve(
+            [audio("One.ogg"), audio("Two.ogg")],
+            lookup,
+            resolver=resolver,
+            include_musicbrainz=True,
+        )
+
+        identities = resolver.resolve.call_args.args[1]
+        self.assertEqual(
+            {item.source_key for item in identities}, {"One.ogg", "Two.ogg"}
+        )
+        self.assertEqual(records[0].track_numbers, ("3",))
+        self.assertEqual(records[0].disc_numbers, ("",))
+        self.assertEqual(records[1].track_numbers, ("8",))
+        self.assertEqual(records[1].disc_numbers, ("2",))
+        self.assertEqual(warnings, [])
+
+    def test_ambiguous_position_keeps_release_but_leaves_number_unset(self):
+        lookup = TrackLookup(entries={"File:Track.ogg": track()})
+        resolver = MagicMock()
+        resolver.resolve.return_value = ReleaseMatch(
+            status="matched",
+            release_id=RELEASE_ID,
+            detail="title matching was not one-to-one",
+        )
+
+        records, warnings = self.resolve(
+            [audio()], lookup, resolver=resolver, include_musicbrainz=True
+        )
+
+        self.assertEqual(records[0].musicbrainz_albumids, (RELEASE_ID,))
+        self.assertEqual(records[0].track_numbers, ("",))
+        self.assertEqual(records[0].disc_numbers, ("",))
+        self.assertTrue(any("TRACKNUMBER left unset" in item for item in warnings))
+        self.assertTrue(any("not one-to-one" in item for item in warnings))
 
     def test_alias_metadata_conflicts_are_not_silently_applied(self):
         first = audio(source="File:One.ogg", page="File:Shared.ogg")

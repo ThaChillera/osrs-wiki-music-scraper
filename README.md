@@ -32,12 +32,14 @@ Track articles are discovered through the wiki's music-track categories. Their e
 | --- | --- |
 | `TITLE` | The track article's `name`. A cleaned File title is used only when no track name is available. |
 | `ARTIST` | The article's `composer` value(s), with multiple composers separated by semicolons. Unknown composers are left unset and reported. |
-| `ALBUM` | Only explicit article `album` values. Multiple values are semicolon-separated; no default album is substituted. |
-| `MUSICBRAINZ_ALBUMID` | A MusicBrainz **release** UUID from a confident automated match or a reviewed manual override. Multi-release songs carry repeated comments in album order. Unresolved assignments remain unset and are reported. |
+| `ALBUM` | Only explicit article `album` values. Each album copy carries one exact album value. Tracks without an explicit album remain unset and are reported as unresolved. |
+| `MUSICBRAINZ_ALBUMID` | A MusicBrainz **release** UUID from a confident automated match or a reviewed manual override. Each album copy carries only its matching release ID. Unresolved assignments remain unset and are reported. |
+| `TRACKNUMBER` | The MusicBrainz `track.number`, falling back to `track.position`, only for a unique one-to-one title/alias match. Artist evidence is used for automated release discovery, never to select a track number. Ambiguous or unavailable positions remain unset; wiki infobox numbers are never used. |
+| `DISCNUMBER` | The MusicBrainz medium position for an unambiguous multi-medium release. It remains unset when medium positions cannot distinguish discs safely. |
 
-MusicBrainz lookups are resolved once per distinct single-album/track set, use the same required SOCKS proxy as wiki requests, and are paced to respect the rate limit. Album searches and comparisons normalize punctuation and known `(OSRS)` / `(Original Soundtrack)` suffixes, with a raw-title fallback when a normalized search is empty. Reviewed track-title and artist-name aliases handle documented variants; explicit original composers—or the primary composer when no role is stated—are required, while additional arrangers are optional. Multi-album tracks retain all explicit values and can receive multiple release IDs. Reviewed assignments in `musicbrainz_overrides.json` take precedence over automated matching. Version 2 stores compact `{album, release_id, songs}` groups; a song may appear in multiple groups, and the loader validates the data and orders each song’s IDs by its current wiki album list. Transient failures receive up to **60 attempts per request**, honoring `Retry-After`. Matched, missing, and ambiguous outcomes are cached persistently using matcher cache version 3. The default User-Agent includes the app version and [project repository](https://github.com/ThaChillera/osrs-wiki-music-scraper) as its contact URL; set `MUSICBRAINZ_USER_AGENT` to override it. Cover-art downloading and embedding are **not** implemented.
+`ALBUMARTIST` is deliberately neither added nor managed. MusicBrainz lookups are resolved once per distinct single-album/track set, use the same required SOCKS proxy as wiki requests, and are paced to respect the rate limit. Album searches and comparisons normalize punctuation and known `(OSRS)` / `(Original Soundtrack)` suffixes, with a raw-title fallback when a normalized search is empty. Reviewed track-title and artist-name aliases handle documented variants; explicit original composers—or the primary composer when no role is stated—are required, while additional arrangers are optional. Positions retain source filename, medium/track positions, and track/recording IDs internally, and are emitted only for unique one-to-one matches. Reviewed assignments in `musicbrainz_overrides.json` take precedence over automated matching and receive their own paced, cached release-detail lookups. Version 2 stores compact `{album, release_id, songs}` groups; a song may appear in multiple groups, and the loader validates the data and orders each song’s IDs by its current wiki album list. A reviewed ID is retained if its detail lookup fails, but its track number remains unset and the gap is reported. Transient failures receive up to **60 attempts per request**, honoring `Retry-After`. Matched, missing, and ambiguous outcomes and positions are cached persistently using matcher cache version 6. The default User-Agent includes the app version and [project repository](https://github.com/ThaChillera/osrs-wiki-music-scraper) as its contact URL; set `MUSICBRAINZ_USER_AGENT` to override it. Cover-art downloading and embedding are **not** implemented.
 
-Every managed file also contains `OSRS_WIKI_MANAGED=1`, `OSRS_WIKI_MANAGED_VERSION=1`, and `OSRS_WIKI_SOURCE_SHA1=<original remote audio SHA-1>`. The source comment records the untagged remote version; it is not the hash of the tagged local file.
+Every managed file also contains `OSRS_WIKI_MANAGED=2`, `OSRS_WIKI_MANAGED_VERSION=2`, and `OSRS_WIKI_SOURCE_SHA1=<original remote audio SHA-1>`. Version 1 files are accepted for local migration. The source comment records the untagged remote version; it is not the hash of the tagged local file.
 
 ## Daily systemd timer
 
@@ -113,8 +115,8 @@ Only virtualenv creation depends on finding `python3` or `python` on the service
 The scraper and downloader share `project_paths.py` to locate these files:
 
 - Scrape list: `$XDG_CACHE_HOME/osrs-wiki-scraper/ogg_urls.txt`.
-- Resolved metadata: `$XDG_CACHE_HOME/osrs-wiki-scraper/metadata.json` (schema version 5).
-- MusicBrainz outcomes: `$XDG_CACHE_HOME/osrs-wiki-scraper/musicbrainz.json` (persistent; no TTL).
+- Resolved metadata: `$XDG_CACHE_HOME/osrs-wiki-scraper/metadata.json` (schema version 6).
+- MusicBrainz outcomes and positions: `$XDG_CACHE_HOME/osrs-wiki-scraper/musicbrainz.json` (schema version 6; persistent, no TTL).
 
 When `XDG_CACHE_HOME` is unset or empty, the base directory is `~/.cache`.
 
@@ -129,7 +131,7 @@ The scrape and resolved-metadata caches have a **23 hours 30 minutes TTL** (84,6
 
 With the current 868 titles, an uncached run uses one scrape request, batched File imageinfo requests, category/track-article batches, and variable per-album MusicBrainz lookups. Missing or changed audio adds one verified transfer per file. A repeat within the TTL with every file correctly tagged uses no wiki, MusicBrainz, or audio requests.
 
-Audio files are written to the required `OUTPUT_DIR` argument.
+Audio files are written below the required `OUTPUT_DIR` argument in one sanitized directory per effective album. Explicit album spelling is preserved in tags. Tracks without an explicit album go in `RuneScape- Uncategorized` while their `ALBUM` tag remains unset. The output root also contains `All OSRS Music.m3u8` and the atomic `.osrs-wiki-manifest.json` manifest.
 
 ## Project modules
 
@@ -140,8 +142,9 @@ Audio files are written to the required `OUTPUT_DIR` argument.
 - `musicbrainz_overrides.py` expands and validates compact album/release groups before automated matching.
 - `audio_downloader.py` paces every audio attempt, including bounded retries and HTTPS redirects, verifies original-byte size and SHA-1, and returns a raw `NAME.ogg.part` path. It does not tag or promote files. The CLI gives audio a session with transport retries disabled so these attempts remain paced.
 - `audio_tagger.py` reads, compares, writes, and verifies managed Vorbis comments. Local tagging of an existing file uses a same-directory temporary copy and atomic replacement.
-- `audio_updater.py` makes local download/update/tag/skip decisions and coordinates the distinct transfer, tagging, cleanup, and final-promotion steps.
-- `download.py` provides the downloader CLI and coordinates cache use, metadata resolution, update decisions, reporting, and transfers.
+- `audio_updater.py` makes local download/update/tag/skip decisions and coordinates distinct transfer, tagging, cleanup, final-promotion, album-copy, flat-migration, and rollback steps.
+- `output_layout.py` plans safe album destinations, alphabetical playlists, and content-hashed manifest cleanup.
+- `download.py` provides the downloader CLI and coordinates cache use, metadata resolution, album updates, reporting, transfers, playlist generation, and manifest commits.
 - `cache.py` implements the 23 hours 30 minutes freshness checks and atomic cache writes.
 - `http_client.py` applies the required project proxy to wiki, audio, MusicBrainz, and other runtime requests, with timeouts and configurable transport retries.
 - `main.py` runs the stages in order, forwards options, and stops when a stage returns an error.
@@ -150,14 +153,16 @@ Audio files are written to the required `OUTPUT_DIR` argument.
 ## Output, migration, and subsequent runs
 
 - **Tagging changes the local Ogg's size and SHA-1.** Never compare a tagged file's current hash or size directly with the wiki's original-file metadata. Update decisions use `OSRS_WIKI_SOURCE_SHA1` instead.
-- For a missing file or remote update, `audio_downloader.py` first writes original bytes to `NAME.ogg.part` and verifies their size and SHA-1. `audio_tagger.py` then applies and verifies tags on that temporary file as a separate step. Only after both succeed does `audio_updater.py` atomically promote it to `NAME.ogg`.
+- For a missing file or remote update, `audio_downloader.py` first writes original bytes to `NAME.ogg.part` and verifies their size and SHA-1. `audio_tagger.py` then applies and verifies tags on that temporary file as a separate step. Only after both succeed does `audio_updater.py` atomically promote it to the album destination.
 - A managed file with the current source SHA-1 is skipped when its tags are current, without a rewrite or audio request. Metadata-only changes are tagged locally. A different source SHA-1 causes one verified download and atomic replacement.
-- A legacy untagged file is hashed before any tags are added. An exact match with the current remote SHA-1 is tagged locally with **zero audio requests**. A mismatch is reported as a conflict because it could be an older remote version or a local modification; the file is left untouched and the final status is nonzero.
-- Unmanaged, invalid, incomplete, or unsupported managed files are not silently overwritten. Download size/SHA-1 failures and atomic tagging failures preserve the original and clean up temporary files.
-- Correctly tagged files are not rewritten, so their mtime remains unchanged. A later run retries failed local tagging without re-downloading unchanged audio.
-- API errors, update conflicts, HTTP errors, hash/size mismatches, and tagging failures produce useful diagnostics and a nonzero final status where appropriate. Missing albums are left unset without per-article or per-file warnings, but their aggregate count remains in the metadata-gap summary. Missing artists and uncertain MusicBrainz matches are still reported.
+- Flat managed version 1/2 files are validated by `OSRS_WIKI_SOURCE_SHA1`; eligible legacy files are validated by their original SHA-1 and size. Album copies are staged, tagged, and verified locally with **zero audio requests**. The flat file is removed only after every destination verifies. A mismatch is a preserved conflict and produces a nonzero final status.
+- Multi-album sources become independent real files with one `ALBUM`, release ID, and position per copy. All copies share at most one verified download. Staging, backup, promotion, verification, and rollback protect existing destinations.
+- Unmanaged, invalid, incomplete, or unsupported managed files are not silently overwritten. Download size/SHA-1 failures and tagging/promotion failures preserve originals and clean up temporary files.
+- Correctly tagged files are not rewritten, so their mtime remains unchanged. A later run retries failed local work without re-downloading unchanged audio.
+- After all audio succeeds, only unchanged, content-hash-matching destinations recorded in the previous manifest are eligible for stale cleanup. The manifest and UTF-8 relative-path playlist are written atomically. `All OSRS Music.m3u8` contains one primary path per distinct source, sorted by case-insensitive Unicode final `TITLE`, then original title and filename; multi-album sources use their first wiki album path.
+- API errors, update conflicts, HTTP errors, hash/size mismatches, and tagging failures produce useful diagnostics and a nonzero final status where appropriate. Missing albums remain visibly unresolved in reports/metadata and in the aggregate gap summary. Missing artists, uncertain releases, and omitted positions are reported.
 
-The summary distinguishes `downloaded`, `updated`, `locally tagged`, `skipped`, and `failed` files.
+The summary distinguishes `downloaded`, `updated`, `locally tagged`, `locally copied`, `migrated`, `skipped`, and `failed` destinations. With the current 868 sources, the expected layout is 11 album directories, 870 real audio files, and 868 playlist entries.
 
 ## Project files
 
@@ -177,7 +182,8 @@ The summary distinguishes `downloaded`, `updated`, `locally tagged`, `skipped`, 
 | `musicbrainz_overrides.json` | Compact reviewed album/release groups, including multi-release songs |
 | `audio_downloader.py` | Request pacing and verified temporary transfers; no tagging or promotion |
 | `audio_tagger.py` | Verified Vorbis comments and atomic local tagging |
-| `audio_updater.py` | Update decisions plus transfer/tag/promotion coordination |
+| `audio_updater.py` | Update decisions, album copies, flat migration, and rollback |
+| `output_layout.py` | Safe album paths, playlist ordering, and manifest cleanup |
 | `cache.py` | Cache TTL and atomic writes |
 | `errors.py` | Shared download exception |
 | `project_paths.py` | Shared XDG cache-path calculation |
@@ -190,10 +196,10 @@ After `run.sh` has prepared `.venv`:
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m py_compile main.py scrape.py download.py audio_metadata.py audio_downloader.py audio_tagger.py audio_updater.py track_metadata.py musicbrainz.py musicbrainz_overrides.py cache.py errors.py project_paths.py http_client.py
+.venv/bin/python -m py_compile main.py scrape.py download.py audio_metadata.py audio_downloader.py audio_tagger.py audio_updater.py output_layout.py track_metadata.py musicbrainz.py musicbrainz_overrides.py cache.py errors.py project_paths.py http_client.py
 ```
 
-The tests use mocked wiki/MusicBrainz responses, temporary cache directories, and embedded real Ogg Vorbis fixtures. They cover legacy migration, conflicts, atomic rollback, no-op mtimes, SHA-1 updates, metadata parsing, ambiguous mappings, and lookup caching without requiring live MusicBrainz access.
+The tests use mocked wiki/MusicBrainz responses, temporary cache directories, and embedded real Ogg Vorbis fixtures. They cover title-only MusicBrainz positions and manual lookups, cache migration, ambiguous mappings, sanitized paths, output-root confinement, multi-album copies, flat migration, manifest cleanup, alphabetical playlists, conflicts, atomic rollback and backup preservation, no-op mtimes, and SHA-1 updates without requiring live MusicBrainz access.
 
 ## Proxy credential
 

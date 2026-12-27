@@ -110,6 +110,8 @@ class AudioTaggerTests(unittest.TestCase):
             album="Album",
             musicbrainz_albumid="album-id",
             source_sha1="0123456789abcdef0123456789abcdef01234567",
+            track_number="3",
+            disc_number="2",
         )
 
     def test_build_comments_omits_all_empty_optional_values(self):
@@ -125,6 +127,9 @@ class AudioTaggerTests(unittest.TestCase):
         self.assertEqual(comments["ARTIST"], "Artist")
         self.assertEqual(comments["ALBUM"], "Album")
         self.assertEqual(comments["MUSICBRAINZ_ALBUMID"], "album-id")
+        self.assertEqual(comments["TRACKNUMBER"], "3")
+        self.assertEqual(comments["DISCNUMBER"], "2")
+        self.assertNotIn("ALBUMARTIST", comments)
         self.assertEqual(
             comments[SOURCE_SHA1_COMMENT],
             "0123456789abcdef0123456789abcdef01234567",
@@ -211,7 +216,14 @@ class AudioTaggerTests(unittest.TestCase):
         write_tags_verified(self.path, expected)
 
         state = inspect_tags(self.path)
-        for key in ("ARTIST", "ALBUM", "MUSICBRAINZ_ALBUMID", SOURCE_SHA1_COMMENT):
+        for key in (
+            "ARTIST",
+            "ALBUM",
+            "MUSICBRAINZ_ALBUMID",
+            "TRACKNUMBER",
+            "DISCNUMBER",
+            SOURCE_SHA1_COMMENT,
+        ):
             self.assertEqual(state.values[key], ())
             self.assertNotIn(key, read_comments(self.path))
         self.assertEqual(state.values["TITLE"], ("Track",))

@@ -5,6 +5,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
+from uuid import UUID
 
 import requests
 
@@ -20,8 +21,10 @@ from musicbrainz import (
     SEARCH_URL,
     TRACK_TITLE_ALIASES,
     MusicBrainzResolver,
+    PositionCollection,
     ReleaseMatch,
     TrackIdentity,
+    TrackPosition,
     _artist_credit,
     _credit_matches,
     _normalize_album,
@@ -86,6 +89,31 @@ def release_detail(
     if group_id is not None:
         detail["release-group"] = {"id": group_id}
     return detail
+
+
+def add_positions(detail, medium_positions=None):
+    """Add valid, distinct position and UUID data to a release fixture."""
+    identifier = 0x1000
+    for medium_index, medium in enumerate(detail["media"]):
+        medium["position"] = (
+            medium_index + 1
+            if medium_positions is None
+            else medium_positions[medium_index]
+        )
+        for track_index, track in enumerate(medium["tracks"], start=1):
+            track["position"] = track_index
+            track["number"] = str(track_index)
+            track["id"] = str(UUID(int=identifier))
+            track["recording"]["id"] = str(UUID(int=identifier + 0x100000))
+            identifier += 1
+    return detail
+
+
+def source_tracks():
+    return [
+        TrackIdentity("First Song", "Test Artist", "first.ogg"),
+        TrackIdentity("Second Song", "Test Artist", "second.ogg"),
+    ]
 
 
 def search_payload(*releases):
@@ -174,6 +202,7 @@ class MusicBrainzResolverTests(unittest.TestCase):
     def test_public_dataclasses_are_frozen_and_have_defaults(self):
         track = TrackIdentity("Song")
         self.assertEqual(track.artist, "")
+        self.assertEqual(track.source_key, "")
         self.assertEqual(
             ReleaseMatch(status="missing"),
             ReleaseMatch(status="missing", release_id="", candidates=(), detail=""),
@@ -192,7 +221,7 @@ class MusicBrainzResolverTests(unittest.TestCase):
             ),
             _normalize_album("RuneScape: Desert Treasure II - The Fallen Empire"),
         )
-        self.assertEqual(CACHE_VERSION, 3)
+        self.assertEqual(CACHE_VERSION, 6)
 
     def test_reviewed_track_title_aliases_are_specific(self):
         for supplied, variants in TRACK_TITLE_ALIASES.items():
@@ -200,6 +229,8 @@ class MusicBrainzResolverTests(unittest.TestCase):
                 with self.subTest(supplied=supplied, variant=variant):
                     self.assertTrue(_titles_match(supplied, variant))
             self.assertFalse(_titles_match(supplied, "unrelated title"))
+        self.assertTrue(_titles_match("the militia", "the miltia"))
+        self.assertFalse(_titles_match("the militia", "militia"))
 
     def test_artist_aliases_and_role_aware_requirements(self):
         self.assertTrue(
@@ -671,6 +702,376 @@ class MusicBrainzResolverTests(unittest.TestCase):
         second = self.resolver(second_session).resolve("Test Album", [])
         self.assertEqual(second, first)
         self.assertEqual(second_session.calls, [])
+
+    def test_confident_match_exposes_keyed_immutable_positions_without_extra_request(self):
+        detail = add_positions(release_detail())
+        session = self.confident_session(detail)
+
+        result = self.resolver(session).resolve("Test Album", source_tracks())
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(len(session.calls), 2)
+        self.assertIsInstance(result.positions, PositionCollection)
+        self.assertEqual(result.positions.keys(), ("first.ogg", "second.ogg"))
+        first = result.positions["first.ogg"]
+        self.assertIsInstance(first, TrackPosition)
+        raw_track = detail["media"][0]["tracks"][0]
+        self.assertEqual(first.medium_position, 1)
+        self.assertEqual(first.track_position, 1)
+        self.assertEqual(first.track_number, "1")
+        self.assertEqual(first.track_id, raw_track["id"])
+        self.assertEqual(first.recording_id, raw_track["recording"]["id"])
+        self.assertIsNone(first.disc_number)
+        self.assertIs(result.positions_by_source_key["first.ogg"], first)
+        self.assertIsNone(result.positions.get("missing.ogg"))
+        with self.assertRaises(KeyError):
+            result.positions["missing.ogg"]
+        with self.assertRaises(TypeError):
+            result.positions[0] = first
+        with self.assertRaises(TypeError):
+            result.positions_by_source_key["other.ogg"] = first
+        with self.assertRaises(FrozenInstanceError):
+            first.track_number = "9"
+
+    def test_track_number_prefers_number_and_multi_medium_disc_is_unambiguous(self):
+        detail = release_detail(tracks=[("First Song", "Test Artist")])
+        second_medium = release_detail(
+            tracks=[("Second Song", "Test Artist")]
+        )["media"][0]
+        detail["media"].append(second_medium)
+        add_positions(detail, medium_positions=(2, 3))
+        detail["media"][0]["tracks"][0]["number"] = "A7"
+        detail["media"][1]["tracks"][0]["number"] = ""
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+
+        self.assertEqual(result.status, "matched")
+        first = result.positions["first.ogg"]
+        second = result.positions["second.ogg"]
+        self.assertEqual(first.track_number, "A7")
+        self.assertEqual(first.track_position, 1)
+        self.assertEqual(first.medium_position, 2)
+        self.assertEqual(first.disc_number, 2)
+        self.assertEqual(second.track_number, "1")
+        self.assertEqual(second.medium_position, 3)
+        self.assertEqual(second.disc_number, 3)
+
+    def test_duplicate_release_tracks_omit_only_ambiguous_positions(self):
+        detail = add_positions(
+            release_detail(
+                tracks=[
+                    ("First Song", "Test Artist"),
+                    ("First Song", "Test Artist"),
+                    ("Second Song", "Test Artist"),
+                ]
+            )
+        )
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("second.ogg",))
+        self.assertIn("first.ogg", result.detail)
+        self.assertIn("one-to-one", result.detail)
+
+    def test_position_matching_ignores_artist_but_not_duplicate_titles(self):
+        detail = add_positions(
+            release_detail(
+                release_artist=None,
+                tracks=[
+                    ("First Song", "Test Artist"),
+                    ("First Song", "Someone Else"),
+                    ("Second Song", "Test Artist"),
+                ],
+            )
+        )
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("second.ogg",))
+        self.assertIn("first.ogg", result.detail)
+        self.assertIn("title matching was not one-to-one", result.detail)
+
+    def test_duplicate_supplied_tracks_do_not_share_a_release_position(self):
+        tracks = [
+            TrackIdentity("First Song", "Test Artist", "first-a.ogg"),
+            TrackIdentity("First Song", "Test Artist", "first-b.ogg"),
+            TrackIdentity("Second Song", "Test Artist", "second.ogg"),
+        ]
+        detail = add_positions(release_detail())
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", tracks
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("second.ogg",))
+        self.assertIn("first-a.ogg", result.detail)
+        self.assertIn("first-b.ogg", result.detail)
+        self.assertIn("one-to-one", result.detail)
+
+    def test_duplicate_source_keys_are_never_emitted(self):
+        tracks = [
+            TrackIdentity("First Song", "Test Artist", "same.ogg"),
+            TrackIdentity("Second Song", "Test Artist", "same.ogg"),
+        ]
+        detail = add_positions(release_detail())
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", tracks
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions, ())
+        self.assertIn("duplicate source_key", result.detail)
+        self.assertIn("same.ogg", result.detail)
+
+    def test_invalid_position_metadata_is_omitted_not_fabricated(self):
+        detail = add_positions(release_detail())
+        raw_track = detail["media"][0]["tracks"][0]
+        raw_track["position"] = None
+        raw_track["number"] = ""
+        raw_track["recording"]["id"] = "not-a-uuid"
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("second.ogg",))
+        self.assertIn("first.ogg", result.detail)
+        self.assertIn("track position", result.detail)
+        self.assertIn("recording ID", result.detail)
+
+    def test_ambiguous_medium_positions_retain_medium_but_omit_disc_number(self):
+        detail = release_detail(tracks=[("First Song", "Test Artist")])
+        detail["media"].append(
+            release_detail(tracks=[("Second Song", "Test Artist")])["media"][0]
+        )
+        add_positions(detail, medium_positions=(1, 1))
+
+        result = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("first.ogg", "second.ogg"))
+        self.assertEqual(
+            [position.medium_position for position in result.positions], [1, 1]
+        )
+        self.assertTrue(
+            all(position.disc_number is None for position in result.positions)
+        )
+        self.assertIn("Disc numbers omitted", result.detail)
+
+    def test_position_cache_round_trip_and_source_key_validation(self):
+        detail = add_positions(release_detail())
+        first = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+        self.assertEqual(first.status, "matched")
+        self.assertEqual(len(first.positions), 2)
+
+        cached_session = FakeSession()
+        cached = self.resolver(cached_session).resolve(
+            "Test Album", list(reversed(source_tracks()))
+        )
+        self.assertEqual(cached, first)
+        self.assertEqual(cached_session.calls, [])
+
+        payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        entry = next(iter(payload["entries"].values()))
+        self.assertEqual(len(entry["positions"]), 2)
+        entry["positions"][0]["source_key"] = "unknown.ogg"
+        self.cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        refresh_session = self.confident_session(detail)
+        refreshed = self.resolver(refresh_session).resolve(
+            "Test Album", source_tracks()
+        )
+        self.assertEqual(refreshed, first)
+        self.assertEqual(len(refresh_session.calls), 2)
+
+    def test_cache_rejects_invalid_position_values(self):
+        mutations = (
+            ("medium_position", 0),
+            ("track_position", True),
+            ("track_number", ""),
+            ("track_id", "not-a-uuid"),
+            ("recording_id", "not-a-uuid"),
+            ("disc_number", 99),
+        )
+        for index, (field, value) in enumerate(mutations):
+            with self.subTest(field=field):
+                path = Path(self.temporary_directory.name) / f"invalid-{index}.json"
+                detail = add_positions(release_detail())
+                first = self.resolver(
+                    self.confident_session(detail), cache_path=path
+                ).resolve("Test Album", source_tracks())
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                entry = next(iter(payload["entries"].values()))
+                entry["positions"][0][field] = value
+                path.write_text(json.dumps(payload), encoding="utf-8")
+
+                session = self.confident_session(detail)
+                refreshed = self.resolver(session, cache_path=path).resolve(
+                    "Test Album", source_tracks()
+                )
+                self.assertEqual(refreshed, first)
+                self.assertEqual(len(session.calls), 2)
+
+    def test_cache_rejects_duplicate_position_source_keys(self):
+        detail = add_positions(release_detail())
+        first = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+        payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        entry = next(iter(payload["entries"].values()))
+        entry["positions"][1]["source_key"] = entry["positions"][0]["source_key"]
+        self.cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        session = self.confident_session(detail)
+        refreshed = self.resolver(session).resolve("Test Album", source_tracks())
+        self.assertEqual(refreshed, first)
+        self.assertEqual(len(session.calls), 2)
+
+    def test_old_cache_version_is_refreshed(self):
+        detail = add_positions(release_detail())
+        first = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+        payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        payload["version"] = 3
+        self.cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        session = self.confident_session(detail)
+        refreshed = self.resolver(session).resolve("Test Album", source_tracks())
+        self.assertEqual(refreshed, first)
+        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(
+            json.loads(self.cache_path.read_text(encoding="utf-8"))["version"],
+            CACHE_VERSION,
+        )
+
+    def test_source_key_is_part_of_the_cache_fingerprint(self):
+        detail = add_positions(release_detail())
+        first = self.resolver(self.confident_session(detail)).resolve(
+            "Test Album", source_tracks()
+        )
+        changed_tracks = [
+            TrackIdentity(track.title, track.artist, "changed-" + track.source_key)
+            for track in source_tracks()
+        ]
+
+        session = self.confident_session(detail)
+        changed = self.resolver(session).resolve("Test Album", changed_tracks)
+        self.assertEqual(changed.status, first.status)
+        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(
+            changed.positions.keys(), ("changed-first.ogg", "changed-second.ogg")
+        )
+
+    def test_manual_release_lookup_is_detailed_paced_and_cached(self):
+        clock = FakeClock()
+        first_detail = add_positions(release_detail())
+        other_detail = add_positions(release_detail(release_id=OTHER_RELEASE_ID))
+        session = FakeSession(
+            FakeResponse(first_detail), FakeResponse(other_detail)
+        )
+        resolver = self.resolver(
+            session,
+            delay=1.0,
+            clock=clock.monotonic,
+            sleeper=clock.sleep,
+        )
+
+        first = resolver.lookup_release(RELEASE_ID, source_tracks())
+        other = resolver.lookup_release(OTHER_RELEASE_ID, source_tracks())
+        cached = resolver.lookup_release_positions(
+            RELEASE_ID, list(reversed(source_tracks()))
+        )
+
+        self.assertEqual(first.status, "matched")
+        self.assertEqual(other.status, "matched")
+        self.assertEqual(other.release_id, OTHER_RELEASE_ID)
+        self.assertEqual(cached, first)
+        self.assertEqual(first.positions.keys(), ("first.ogg", "second.ogg"))
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            [
+                DETAIL_URL.format(release_id=RELEASE_ID),
+                DETAIL_URL.format(release_id=OTHER_RELEASE_ID),
+            ],
+        )
+        self.assertEqual(clock.sleeps, [1.0])
+
+    def test_manual_lookup_omits_only_the_track_without_evidence(self):
+        detail = add_positions(release_detail())
+        session = FakeSession(FakeResponse(detail))
+        tracks = [
+            *source_tracks(),
+            TrackIdentity("Missing Song", "Test Artist", "missing.ogg"),
+        ]
+
+        result = self.resolver(session).lookup_release(RELEASE_ID, tracks)
+
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("first.ogg", "second.ogg"))
+        self.assertIn("missing.ogg", result.detail)
+        self.assertIn("no title evidence matched", result.detail)
+        self.assertEqual(len(session.calls), 1)
+
+    def test_manual_release_lookup_validates_id_and_title_evidence(self):
+        session = FakeSession()
+        resolver = self.resolver(session)
+        with self.assertRaises(ValueError):
+            resolver.lookup_release("not-a-uuid", source_tracks())
+        self.assertEqual(session.calls, [])
+        with self.assertRaises(ValueError):
+            resolver.lookup_release(
+                RELEASE_ID,
+                [TrackIdentity("First Song", "Test Artist", "   ")],
+            )
+        self.assertEqual(session.calls, [])
+
+        wrong_artist = add_positions(
+            release_detail(
+                release_artist="Someone Else",
+                tracks=[
+                    ("First Song", "Someone Else"),
+                    ("Second Song", "Someone Else"),
+                ],
+            )
+        )
+        session = FakeSession(FakeResponse(wrong_artist))
+        result = self.resolver(session).lookup_release(RELEASE_ID, source_tracks())
+        self.assertEqual(result.status, "matched")
+        self.assertEqual(result.positions.keys(), ("first.ogg", "second.ogg"))
+        self.assertEqual(len(session.calls), 1)
+
+        wrong_title = add_positions(
+            release_detail(
+                tracks=[
+                    ("Other Song", "Test Artist"),
+                    ("Another Song", "Test Artist"),
+                ]
+            )
+        )
+        session = FakeSession(FakeResponse(wrong_title))
+        result = self.resolver(
+            session,
+            cache_path=Path(self.temporary_directory.name) / "wrong-title.json",
+        ).lookup_release(RELEASE_ID, source_tracks())
+        self.assertEqual(result.status, "missing")
+        self.assertEqual(result.positions, ())
+        self.assertEqual(len(session.calls), 1)
 
 
 if __name__ == "__main__":

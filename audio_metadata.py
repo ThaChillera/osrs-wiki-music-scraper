@@ -15,7 +15,7 @@ from http_client import get_json
 BATCH_SIZE = 50
 MAX_REDIRECT_HOPS = 5
 MAX_API_CONTINUATIONS = 20
-METADATA_CACHE_VERSION = 5
+METADATA_CACHE_VERSION = 6
 SHA1_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -33,6 +33,10 @@ class AudioFile:
     albums: tuple[str, ...] = ()
     musicbrainz_albumid: str = ""
     musicbrainz_albumids: tuple[str, ...] = ()
+    # Position values align with explicit ``albums``; empty strings mean that
+    # no confident unique MusicBrainz track match was available.
+    track_numbers: tuple[str, ...] = ()
+    disc_numbers: tuple[str, ...] = ()
     remote_sha1: str = ""
 
 
@@ -355,6 +359,8 @@ def resolve_audio_files(session, titles, batch_size=BATCH_SIZE):
                 existing.albums,
                 existing.musicbrainz_albumid,
                 existing.musicbrainz_albumids,
+                existing.track_numbers,
+                existing.disc_numbers,
                 existing.remote_sha1,
             )
             new_identity = (
@@ -368,6 +374,8 @@ def resolve_audio_files(session, titles, batch_size=BATCH_SIZE):
                 record.albums,
                 record.musicbrainz_albumid,
                 record.musicbrainz_albumids,
+                record.track_numbers,
+                record.disc_numbers,
                 record.remote_sha1,
             )
             if current_identity != new_identity:
@@ -500,6 +508,8 @@ def enrich_audio_files(
                 albums=albums,
                 musicbrainz_albumid="",
                 musicbrainz_albumids=(),
+                track_numbers=(),
+                disc_numbers=(),
             )
         )
 
@@ -509,11 +519,21 @@ def enrich_audio_files(
         unique_by_filename = {}
         for record in enriched:
             unique_by_filename.setdefault(record.filename, record)
+        positions = {
+            record.filename: [None] * len(_album_values(record))
+            for record in unique_by_filename.values()
+        }
         album_groups = {}
+        manual_groups = {}
         for record in unique_by_filename.values():
-            if record.filename in manual_release_ids:
-                continue
             values = _album_values(record)
+            if record.filename in manual_release_ids:
+                for index, (album, release_id) in enumerate(
+                    zip(values, manual_release_ids[record.filename])
+                ):
+                    key = (" ".join(album.split()).casefold(), release_id)
+                    manual_groups.setdefault(key, []).append((record, index, album))
+                continue
             if len(values) != 1:
                 # Missing albums need no lookup; multi-album tracks require
                 # manual assignment rather than guessing which release applies.
@@ -525,25 +545,69 @@ def enrich_audio_files(
         resolver = musicbrainz_resolver or MusicBrainzResolver()
         release_ids = {}
         try:
+            # Reviewed release assignments remain authoritative. Detail lookups
+            # add only confident one-to-one positions; failures leave numbers unset.
+            for key in sorted(manual_groups):
+                group = manual_groups[key]
+                release_id = key[1]
+                identities = [
+                    TrackIdentity(
+                        title=record.title,
+                        artist=record.artist,
+                        source_key=record.filename,
+                    )
+                    for record, _, _ in group
+                ]
+                match = resolver.lookup_release(release_id, identities)
+                matched = (
+                    match.status == "matched" and match.release_id == release_id
+                )
+                for record, index, album in group:
+                    position = (
+                        match.positions.get(record.filename) if matched else None
+                    )
+                    positions[record.filename][index] = position
+                    if position is None:
+                        detail = match.detail or "no unique one-to-one track match"
+                        warnings.append(
+                            f"{record.filename}: manual release for {album!r} retained; "
+                            f"TRACKNUMBER left unset ({match.status}: {detail})"
+                        )
+
             for key in sorted(album_groups):
                 group = album_groups[key]
                 album = group[0].album
                 identities = [
-                    TrackIdentity(title=record.title, artist=record.artist)
+                    TrackIdentity(
+                        title=record.title,
+                        artist=record.artist,
+                        source_key=record.filename,
+                    )
                     for record in group
                 ]
                 match = resolver.resolve(album, identities)
                 if match.status == "matched" and _valid_musicbrainz_id(
                     match.release_id
                 ) and match.release_id:
+                    missing_positions = []
                     for record in group:
                         release_ids[record.filename] = (match.release_id,)
+                        position = match.positions.get(record.filename)
+                        positions[record.filename][0] = position
+                        if position is None:
+                            missing_positions.append(record.filename)
+                    if missing_positions:
+                        warnings.append(
+                            f"Album {album!r}: TRACKNUMBER left unset for "
+                            f"{', '.join(missing_positions)} "
+                            f"({match.detail or 'no unique one-to-one track match'})"
+                        )
                     continue
 
                 detail = match.detail or "no confident unique release match"
                 warnings.append(
                     f"Album {album!r}: MusicBrainz {match.status}; "
-                    f"MUSICBRAINZ_ALBUMID left unset ({detail})"
+                    f"MUSICBRAINZ_ALBUMID and TRACKNUMBER left unset ({detail})"
                 )
         finally:
             if owned_resolver:
@@ -554,6 +618,13 @@ def enrich_audio_files(
             release_ids_for_file = manual_release_ids.get(
                 record.filename
             ) or release_ids.get(record.filename, ())
+            positions_for_file = positions.get(
+                record.filename, [None] * len(_album_values(record))
+            )
+            if len(positions_for_file) != len(_album_values(record)):
+                raise DownloadError(
+                    f"{record.filename}: MusicBrainz positions do not align with albums."
+                )
             updated.append(
                 replace(
                     record,
@@ -561,6 +632,19 @@ def enrich_audio_files(
                         release_ids_for_file[0] if release_ids_for_file else ""
                     ),
                     musicbrainz_albumids=release_ids_for_file,
+                    track_numbers=tuple(
+                        position.track_number if position is not None else ""
+                        for position in positions_for_file
+                    ),
+                    disc_numbers=tuple(
+                        (
+                            str(position.disc_number)
+                            if position is not None
+                            and position.disc_number is not None
+                            else ""
+                        )
+                        for position in positions_for_file
+                    ),
                 )
             )
         enriched = updated
@@ -624,6 +708,8 @@ def _audio_file_from_cache(item):
     ):
         raise ValueError("invalid cached MusicBrainz release ID list")
     release_ids = tuple(raw_release_ids)
+    if len(release_ids) not in {0, len(albums)}:
+        raise ValueError("cached MusicBrainz release IDs do not align with albums")
     if len(set(release_ids)) != len(release_ids):
         raise ValueError("duplicate cached MusicBrainz release IDs")
     if release_ids:
@@ -631,6 +717,37 @@ def _audio_file_from_cache(item):
             raise ValueError("primary MusicBrainz release ID does not match the list")
     elif values["musicbrainz_albumid"]:
         raise ValueError("singular MusicBrainz release ID has no corresponding list")
+
+    position_values = {}
+    for key in ("track_numbers", "disc_numbers"):
+        raw_values = item.get(key)
+        if not isinstance(raw_values, (list, tuple)) or any(
+            not isinstance(value, str) for value in raw_values
+        ):
+            raise ValueError(f"invalid cached {key}")
+        if len(raw_values) not in {0, len(albums)}:
+            raise ValueError(f"cached {key} do not align with albums")
+        if key == "disc_numbers":
+            invalid = any(
+                value
+                and (
+                    re.fullmatch(r"[0-9]+", value) is None
+                    or int(value) < 1
+                )
+                for value in raw_values
+            )
+        else:
+            invalid = any(
+                value
+                and (
+                    value != value.strip()
+                    or any(ord(character) < 32 for character in value)
+                )
+                for value in raw_values
+            )
+        if invalid:
+            raise ValueError(f"invalid cached {key} value")
+        position_values[key] = tuple(raw_values)
 
     size = item.get("expected_size")
     if not isinstance(size, int) or isinstance(size, bool) or size < 0:
@@ -642,6 +759,7 @@ def _audio_file_from_cache(item):
         expected_size=size,
         albums=albums,
         musicbrainz_albumids=release_ids,
+        **position_values,
         **values,
     )
 
@@ -683,6 +801,8 @@ def load_metadata_cache(titles, filename=None, now=None):
             record.albums,
             record.musicbrainz_albumid,
             record.musicbrainz_albumids,
+            record.track_numbers,
+            record.disc_numbers,
             record.remote_sha1,
         )
         existing = records_by_filename.get(record.filename)

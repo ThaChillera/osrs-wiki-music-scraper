@@ -10,7 +10,7 @@ from audio_downloader import (
     RequestPacer,
     non_negative_float,
 )
-from audio_updater import update_audio_file
+from audio_updater import update_album_files
 from audio_metadata import (
     enrich_audio_files,
     load_metadata_cache,
@@ -21,6 +21,14 @@ from audio_metadata import (
 from cache import CACHE_TTL_DESCRIPTION
 from errors import DownloadError
 from http_client import HttpClientError, create_session
+from output_layout import (
+    MANIFEST_FILENAME,
+    PLAYLIST_FILENAME,
+    cleanup_stale_destinations,
+    plan_output_layout,
+    write_manifest,
+    write_playlist,
+)
 
 
 @dataclass
@@ -28,6 +36,8 @@ class UpdateSummary:
     downloaded: int = 0
     updated: int = 0
     tagged: int = 0
+    copied: int = 0
+    migrated: int = 0
     skipped: int = 0
     failed: int = 0
 
@@ -36,6 +46,8 @@ class UpdateSummary:
             "downloaded": "downloaded",
             "updated": "updated",
             "tagged": "tagged",
+            "copied": "copied",
+            "migrated": "migrated",
             "skipped": "skipped",
         }.get(result)
         if attribute is None:
@@ -73,11 +85,34 @@ def _print_metadata_gap_summary(audio_files):
         gaps.append(
             f"{unresolved_release} with an album but no confident MUSICBRAINZ_ALBUMID"
         )
+    release_identified = [
+        audio for audio in audio_files if audio.albums and audio.musicbrainz_albumids
+    ]
+    unnumbered = sum(
+        not any(audio.track_numbers) for audio in release_identified
+    )
+    if unnumbered:
+        gaps.append(
+            f"{unnumbered} release-identified source(s) without a unique TRACKNUMBER"
+        )
     if gaps:
         print(
             "Metadata gaps (values left unset): " + "; ".join(gaps) + ".",
             file=sys.stderr,
         )
+
+    explicit = [audio for audio in audio_files if audio.albums]
+    release_coverage = sum(bool(audio.musicbrainz_albumids) for audio in explicit)
+    assignment_count = sum(len(audio.albums) for audio in explicit)
+    position_coverage = sum(
+        bool(value) for audio in explicit for value in audio.track_numbers
+    )
+    print(
+        f"MusicBrainz coverage: {release_coverage}/{len(explicit)} explicit-album "
+        f"sources have confident release IDs; {position_coverage}/{assignment_count} "
+        "album assignments have unique track positions. Unresolved tracks remain "
+        "unnumbered and keep ALBUM unset in RuneScape: Uncategorized."
+    )
 
 
 def _print_metadata_warnings(warnings):
@@ -132,38 +167,64 @@ def download_all(
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    layout = plan_output_layout(audio_files)
     pacer = RequestPacer(download_delay)
     transfer_session = session if audio_session is None else audio_session
 
     summary = UpdateSummary()
     failures = []
-    total = len(audio_files)
+    total = len(layout.destinations)
+    completed = 0
 
-    for index, audio in enumerate(audio_files, start=1):
+    for source in layout.sources:
+        destinations = tuple(
+            (destination.audio, destination.relative_path)
+            for destination in source.destinations
+        )
         try:
-            result = update_audio_file(
-                transfer_session, audio, output_dir, pacer=pacer
+            results = update_album_files(
+                transfer_session,
+                source.audio,
+                destinations,
+                output_dir,
+                pacer=pacer,
             )
         except (DownloadError, OSError) as exc:
-            summary.failed += 1
+            summary.failed += len(destinations)
             failures.append(str(exc))
-            print(f"[{index}/{total}] {exc}", file=sys.stderr)
+            print(f"{source.source_key}: {exc}", file=sys.stderr)
+            completed += len(destinations)
             continue
 
-        summary.record(result)
-        print(f"[{index}/{total}] {result.capitalize()}: {audio.filename}")
+        for destination, result in zip(source.destinations, results):
+            completed += 1
+            summary.record(result)
+            print(
+                f"[{completed}/{total}] {result.capitalize()}: "
+                f"{destination.relative_path.as_posix()}"
+            )
 
     print(
         f"Finished: {summary.downloaded} downloaded, {summary.updated} updated, "
-        f"{summary.tagged} locally tagged, {summary.skipped} skipped, "
+        f"{summary.tagged} locally tagged, {summary.copied} locally copied, "
+        f"{summary.migrated} migrated, {summary.skipped} skipped, "
         f"{summary.failed} failed."
     )
     if failures:
         raise DownloadError(
-            f"{len(failures)} file update(s) failed; rerun download.py with "
+            f"{summary.failed} file update(s) failed; rerun download.py with "
             "the same output directory to retry local work or resolve conflicts."
         )
 
+    removed = cleanup_stale_destinations(output_dir, layout)
+    playlist_count = write_playlist(output_dir, layout)
+    manifest_count = write_manifest(output_dir, layout)
+    print(
+        f"Output layout: {len(layout.album_directories)} album directories, "
+        f"{manifest_count} managed audio files, {playlist_count} playlist entries, "
+        f"{removed} stale managed files removed. Wrote {PLAYLIST_FILENAME!r} and "
+        f"{MANIFEST_FILENAME!r}."
+    )
     return summary
 
 
